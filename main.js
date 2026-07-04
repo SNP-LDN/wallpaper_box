@@ -48,7 +48,28 @@ function getLibraryData(settings, rootPath) {
 function normalizeLibraryRoots(settings) {
   const roots = Array.isArray(settings.libraryRoots) ? settings.libraryRoots : [];
   if (settings.libraryRoot) roots.unshift(settings.libraryRoot);
-  return [...new Set(roots.filter(Boolean))];
+  return compactLibraryRoots(roots);
+}
+
+function canonicalPath(targetPath) {
+  const resolved = path.resolve(String(targetPath || ''));
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+}
+
+function compactLibraryRoots(paths) {
+  const unique = [];
+  const seen = new Set();
+  (Array.isArray(paths) ? paths : [paths]).forEach((root) => {
+    const cleanRoot = String(root || '').trim();
+    if (!cleanRoot) return;
+    const key = canonicalPath(cleanRoot);
+    if (seen.has(key)) return;
+    seen.add(key);
+    unique.push(cleanRoot);
+  });
+  return unique.filter((candidate, index) => !unique.some((other, otherIndex) => (
+    otherIndex !== index && isSameOrInside(other, candidate)
+  )));
 }
 
 function wallpaperKey(rootPath, folderName) {
@@ -132,21 +153,21 @@ async function checkSteamWorkshopItem(itemId) {
     const officialTitle = extractWorkshopTitle(html);
     const base = { itemId, url, officialTitle };
     if (response.status === 429 || pageStatus === 'rate-limited') {
-      return { ...base, status: 'rate-limited', message: 'Working...' };
+      return { ...base, status: 'rate-limited', message: 'Steam 提示请求过快，请稍后再试。' };
     }
     if (!response.ok && pageStatus !== 'unavailable') {
       return { ...base, status: 'error', message: `Steam returned HTTP ${response.status}` };
     }
     if (pageStatus === 'available') {
-      return { ...base, status: 'available', message: 'Working...' };
+      return { ...base, status: 'available', message: 'Steam 页面可访问。' };
     }
     if (pageStatus === 'unavailable') {
-      return { ...base, status: 'unavailable', message: 'Working...' };
+      return { ...base, status: 'unavailable', message: '疑似已下架或不可访问。' };
     }
     if (pageStatus === 'login-required') {
-      return { ...base, status: 'login-required', message: 'Working...' };
+      return { ...base, status: 'login-required', message: '需要登录 Steam 后才能查看。' };
     }
-    return { ...base, status: 'unknown', message: 'Working...' };
+    return { ...base, status: 'unknown', message: '无法确认页面状态。' };
   } catch (error) {
     const aborted = error?.name === 'AbortError';
     return { itemId, url, status: 'error', message: aborted ? 'Request timed out.' : error.message };
@@ -301,7 +322,7 @@ async function moveFolder(sourcePath, destinationPath) {
 
 function createWindow() {
   const window = new BrowserWindow({
-    title: 'Choose folder',
+    title: 'Wallpaper Box',
     icon: path.join(__dirname, 'assets', 'icon.ico'),
     width: 1240,
     height: 820,
@@ -350,7 +371,7 @@ async function showDownloadLinksDialog({ title, message, detail, type = 'info' }
     title,
     message,
     detail,
-    buttons: ['GitHub', 'Baidu', 'Quark', 'Close'],
+    buttons: ['GitHub', '百度网盘', '夸克网盘', '关闭'],
     defaultId: 0,
     cancelId: 3
   });
@@ -366,50 +387,50 @@ async function checkFallbackUpdate({ silent = false, notifyAvailable = false } =
     const update = await response.json();
     const latestVersion = update.version;
     if (latestVersion && compareVersions(latestVersion, app.getVersion()) > 0) {
-      const status = { state: 'available', version: latestVersion, message: `New version v${latestVersion} is available.` };
+      const status = { state: 'available', version: latestVersion, message: `发现新版本 v${latestVersion}` };
       sendUpdateStatus(status);
       if (!silent || notifyAvailable) {
-        await showDownloadLinksDialog({ title: 'Update available', message: status.message, detail: update.notes || 'Choose a download source.' });
+        await showDownloadLinksDialog({ title: '发现新版本', message: status.message, detail: update.notes || '请选择一个下载入口。' });
       }
       return status;
     }
-    const status = { state: 'not-available', message: 'Working...' };
+    const status = { state: 'not-available', message: '当前已经是最新版本。' };
     sendUpdateStatus(status);
-    if (!silent) dialog.showMessageBox(mainWindow, { type: 'info', title: 'Choose folder', message: status.message });
+    if (!silent) dialog.showMessageBox(mainWindow, { type: 'info', title: '检查更新', message: status.message });
     return status;
   } catch (error) {
-    const status = { state: 'error', message: 'Working...' };
+    const status = { state: 'error', message: '检查更新失败：无法连接备用更新源。' };
     sendUpdateStatus(status);
-    if (!silent) await showDownloadLinksDialog({ type: 'error', title: 'Choose folder', message: status.message, detail: error.message });
+    if (!silent) await showDownloadLinksDialog({ type: 'error', title: '检查更新失败', message: status.message, detail: `${error.message}\n\n你也可以通过下面的入口手动查看下载页面。` });
     return status;
   }
 }
 
 function setupAutoUpdater() {
   if (isPortableBuild()) {
-    sendUpdateStatus({ state: 'portable', message: 'Working...' });
+    sendUpdateStatus({ state: 'portable', message: '便携版会通过备用更新源检查新版本。' });
     return;
   }
   autoUpdater.autoDownload = false;
   autoUpdater.autoInstallOnAppQuit = false;
 
   autoUpdater.on('checking-for-update', () => {
-    sendUpdateStatus({ state: 'checking', message: 'Working...' });
+    sendUpdateStatus({ state: 'checking', message: '正在检查更新...' });
   });
 
   autoUpdater.on('update-available', async (info) => {
-    sendUpdateStatus({ state: 'available', version: info.version, message: `New version v${info.version} is available.` });
+    sendUpdateStatus({ state: 'available', version: info.version, message: `发现新版本 v${info.version}` });
     const result = await dialog.showMessageBox(mainWindow, {
       type: 'info',
-      title: 'Choose folder',
-      message: `New version v${info.version} is available.`,
-      detail: 'You can download it in app or use a manual download link.',
-      buttons: ['Download', 'GitHub', 'Baidu', 'Quark', 'Later'],
+      title: '发现新版本',
+      message: `发现新版本 v${info.version}`,
+      detail: '安装版可以在应用内下载更新，也可以打开下载入口手动下载。',
+      buttons: ['应用内下载', 'GitHub', '百度网盘', '夸克网盘', '稍后'],
       defaultId: 0,
       cancelId: 4
     });
     if (result.response === 0) {
-      sendUpdateStatus({ state: 'downloading', version: info.version, message: 'Working...' });
+      sendUpdateStatus({ state: 'downloading', version: info.version, message: '正在下载更新...' });
       autoUpdater.downloadUpdate();
     } else if (result.response === 1) shell.openExternal(DOWNLOAD_LINKS.github);
     else if (result.response === 2) shell.openExternal(DOWNLOAD_LINKS.baidu);
@@ -417,9 +438,9 @@ function setupAutoUpdater() {
   });
 
   autoUpdater.on('update-not-available', () => {
-    const status = { state: 'not-available', message: 'Working...' };
+    const status = { state: 'not-available', message: '当前已经是最新版本。' };
     sendUpdateStatus(status);
-    if (manualUpdateCheck) dialog.showMessageBox(mainWindow, { type: 'info', title: 'Choose folder', message: status.message });
+    if (manualUpdateCheck) dialog.showMessageBox(mainWindow, { type: 'info', title: '检查更新', message: status.message });
     manualUpdateCheck = false;
   });
 
@@ -429,13 +450,13 @@ function setupAutoUpdater() {
 
   autoUpdater.on('update-downloaded', async (info) => {
     updateReadyToInstall = true;
-    sendUpdateStatus({ state: 'downloaded', version: info.version, message: 'Working...' });
+    sendUpdateStatus({ state: 'downloaded', version: info.version, message: '更新已下载，重启后即可安装。' });
     const result = await dialog.showMessageBox(mainWindow, {
       type: 'info',
-      title: 'Choose folder',
-      message: `v${info.version} has been downloaded.`,
-      detail: 'Restart now and install the update?',
-      buttons: ['Restart and install', 'Later'],
+      title: '更新已准备好',
+      message: `v${info.version} 已下载完成`,
+      detail: '是否现在重启应用并安装更新？',
+      buttons: ['立即重启安装', '稍后'],
       defaultId: 0,
       cancelId: 1
     });
@@ -443,9 +464,13 @@ function setupAutoUpdater() {
   });
 
   autoUpdater.on('error', async (error) => {
+    const wasManual = manualUpdateCheck;
     manualUpdateCheck = false;
-    sendUpdateStatus({ state: 'error', message: `Update check failed: ${error.message}` });
-    await showDownloadLinksDialog({ type: 'error', title: 'Choose folder', message: 'Working...', detail: error.message });
+    sendUpdateStatus({ state: 'checking', message: '自动更新源连接失败，正在尝试备用更新源...' });
+    const fallbackStatus = await checkFallbackUpdate({ silent: !wasManual, notifyAvailable: true });
+    if (fallbackStatus.state === 'error' && !wasManual) {
+      sendUpdateStatus({ state: 'error', message: `检查更新失败：${error.message}` });
+    }
   });
 }
 
@@ -464,16 +489,31 @@ function scheduleStartupUpdateCheck() {
 }
 
 app.whenReady().then(() => {
-  ipcMain.handle('library:get-root', async () => normalizeLibraryRoots(await getSettings()));
+  ipcMain.handle('library:get-root', async () => {
+    const settings = await getSettings();
+    const libraryRoots = normalizeLibraryRoots(settings);
+    if (JSON.stringify(libraryRoots) !== JSON.stringify(settings.libraryRoots || [])) {
+      await saveSettings({ ...settings, libraryRoot: libraryRoots[0] || null, libraryRoots });
+    }
+    return libraryRoots;
+  });
 
   ipcMain.handle('library:choose-root', async () => {
     const result = await dialog.showOpenDialog({
-      title: 'Choose folder',
+      title: '选择 Wallpaper 保存目录',
       properties: ['openDirectory', 'createDirectory', 'multiSelections']
     });
     if (result.canceled || !result.filePaths[0]) return null;
     const settings = await getSettings();
-    const libraryRoots = [...new Set([...normalizeLibraryRoots(settings), ...result.filePaths])];
+    const libraryRoots = compactLibraryRoots([...normalizeLibraryRoots(settings), ...result.filePaths]);
+    await saveSettings({ ...settings, libraryRoot: libraryRoots[0] || null, libraryRoots });
+    return libraryRoots;
+  });
+
+  ipcMain.handle('library:remove-root', async (_event, rootPath) => {
+    const settings = await getSettings();
+    const removeKey = canonicalPath(rootPath);
+    const libraryRoots = normalizeLibraryRoots(settings).filter((root) => canonicalPath(root) !== removeKey);
     await saveSettings({ ...settings, libraryRoot: libraryRoots[0] || null, libraryRoots });
     return libraryRoots;
   });
@@ -501,11 +541,11 @@ app.whenReady().then(() => {
       const { rootPath, folderPath } = target;
       let result;
       if (!rootPath || !folderPath || !isInsideRoot(rootPath, folderPath) || path.dirname(folderPath) !== rootPath) {
-        result = { folderPath, status: 'error', message: 'Working...' };
+        result = { folderPath, status: 'error', message: '本地路径不属于已添加的壁纸目录。' };
       } else {
         const itemId = getWorkshopIdFromFolder(folderPath);
         if (!itemId) {
-          result = { folderPath, status: 'skipped', message: 'Working...' };
+          result = { folderPath, status: 'skipped', message: '文件夹名不是 Steam Workshop ID。' };
         } else {
           result = { folderPath, ...(await checkSteamWorkshopItem(itemId)) };
         }
@@ -586,7 +626,7 @@ app.whenReady().then(() => {
       }
     }
     const result = await dialog.showOpenDialog({
-      title: 'Choose folder',
+      title: '选择要移动到的文件夹',
       properties: ['openDirectory', 'createDirectory']
     });
     if (result.canceled || !result.filePaths[0]) return { moved: 0, canceled: true };
@@ -659,25 +699,51 @@ app.whenReady().then(() => {
     return result.canceled ? null : result.filePaths[0];
   });
   ipcMain.handle('app:get-user-guide', async () => fs.readFile(path.join(__dirname, 'USER_GUIDE.md'), 'utf8'));
+  ipcMain.handle('app:get-user-guide-state', async () => {
+    const settings = await getSettings();
+    const appVersion = app.getVersion();
+    return {
+      version: appVersion,
+      content: await fs.readFile(path.join(__dirname, 'USER_GUIDE.md'), 'utf8'),
+      shouldShowOnStartup: settings.userGuideDismissedVersion !== appVersion
+    };
+  });
+  ipcMain.handle('app:set-user-guide-startup-visible', async (_event, visible) => {
+    const settings = await getSettings();
+    if (visible) {
+      if (settings.userGuideDismissedVersion === app.getVersion()) delete settings.userGuideDismissedVersion;
+    } else {
+      settings.userGuideDismissedVersion = app.getVersion();
+    }
+    await saveSettings(settings);
+    return settings.userGuideDismissedVersion !== app.getVersion();
+  });
 
   ipcMain.handle('app:check-update', async (_event, manual = true) => {
     manualUpdateCheck = Boolean(manual);
     if (isPortableBuild()) {
-      const status = { state: 'checking', message: 'Working...' };
+      const status = { state: 'checking', message: '正在检查备用更新源...' };
       sendUpdateStatus(status);
+      let result = status;
       if (manualUpdateCheck) {
-        await checkFallbackUpdate({ silent: false });
+        result = await checkFallbackUpdate({ silent: false });
       }
       manualUpdateCheck = false;
-      return status;
+      return result;
     }
     if (!app.isPackaged) {
       const status = { state: 'dev', message: 'Update checks are disabled in development mode.' };
       sendUpdateStatus(status);
       return status;
     }
-    await autoUpdater.checkForUpdates();
-    return { state: 'checking', message: 'Working...' };
+    const status = { state: 'checking', message: '正在检查更新...' };
+    sendUpdateStatus(status);
+    try {
+      await autoUpdater.checkForUpdates();
+      return status;
+    } catch {
+      return checkFallbackUpdate({ silent: false });
+    }
   });
 
   ipcMain.handle('app:install-update', async () => {

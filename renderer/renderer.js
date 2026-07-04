@@ -12,7 +12,7 @@ const elements = {
   newCollectionInput: document.querySelector('#new-collection-input'), createFromDialog: document.querySelector('#create-from-dialog'),
   layoutColumns: document.querySelector('#layout-columns'), sideNav: document.querySelector('#side-nav'), sidebarCollections: document.querySelector('#sidebar-collections'),
   manageDialog: document.querySelector('#manage-collections-dialog'), manageList: document.querySelector('#manage-collection-list'), manageInput: document.querySelector('#manage-collection-input'), manageCreate: document.querySelector('#manage-create-collection'), checkSteamStatus: document.querySelector('#check-steam-status')
-  , manageBlur: document.querySelector('#manage-collection-blur'), applyBlur: document.querySelector('#apply-blur'), search: document.querySelector('#search-wallpapers'), openSettings: document.querySelector('#open-settings'), settingsDialog: document.querySelector('#settings-dialog'), background: document.querySelector('#setting-background'), theme: document.querySelector('#setting-theme'), opacity: document.querySelector('#setting-opacity'), fontSize: document.querySelector('#setting-font-size'), chooseBackground: document.querySelector('#choose-background'), backgroundLabel: document.querySelector('#background-label'), chooseBgm: document.querySelector('#choose-bgm'), chooseFont: document.querySelector('#choose-font'), bgmLabel: document.querySelector('#bgm-label'), fontLabel: document.querySelector('#font-label'), stopBgm: document.querySelector('#stop-bgm'), resetSettings: document.querySelector('#reset-settings'), openUserGuide: document.querySelector('#open-user-guide'), userGuideDialog: document.querySelector('#user-guide-dialog'), guideContent: document.querySelector('#guide-content'), checkUpdate: document.querySelector('#check-update'), installUpdate: document.querySelector('#install-update'), updateStatus: document.querySelector('#update-status')
+  , manageBlur: document.querySelector('#manage-collection-blur'), applyBlur: document.querySelector('#apply-blur'), search: document.querySelector('#search-wallpapers'), openSettings: document.querySelector('#open-settings'), settingsDialog: document.querySelector('#settings-dialog'), background: document.querySelector('#setting-background'), theme: document.querySelector('#setting-theme'), opacity: document.querySelector('#setting-opacity'), fontSize: document.querySelector('#setting-font-size'), chooseBackground: document.querySelector('#choose-background'), backgroundLabel: document.querySelector('#background-label'), chooseBgm: document.querySelector('#choose-bgm'), chooseFont: document.querySelector('#choose-font'), bgmLabel: document.querySelector('#bgm-label'), fontLabel: document.querySelector('#font-label'), stopBgm: document.querySelector('#stop-bgm'), resetSettings: document.querySelector('#reset-settings'), openUserGuide: document.querySelector('#open-user-guide'), userGuideDialog: document.querySelector('#user-guide-dialog'), guideContent: document.querySelector('#guide-content'), guideDontShow: document.querySelector('#guide-dont-show'), checkUpdate: document.querySelector('#check-update'), installUpdate: document.querySelector('#install-update'), updateStatus: document.querySelector('#update-status')
 };
 let rootPaths = [];
 let rootPath = null;
@@ -23,6 +23,7 @@ let collectionWallpaper = null;
 let customization = {};
 let bgm = new Audio();
 let userGuideLoaded = false;
+let userGuideVersion = null;
 const selectedWallpaperIds = new Set();
 const selectedSourceRoots = new Set();
 const steamStatusByFolder = new Map();
@@ -252,29 +253,44 @@ function updatePathLabel() {
 
 function renderSourceFilters() {
   if (!elements.sourceFilters) return;
-  elements.sourceFilters.hidden = rootPaths.length <= 1;
+  elements.sourceFilters.hidden = rootPaths.length === 0;
   elements.sourceFilters.replaceChildren();
-  if (rootPaths.length <= 1) return;
-  const all = document.createElement('button');
-  all.type = 'button';
-  all.textContent = '全部文件夹';
-  all.classList.toggle('active', selectedSourceRoots.size === 0);
-  all.onclick = () => {
-    selectedSourceRoots.clear();
-    renderSourceFilters();
-    renderWallpapers();
-  };
-  elements.sourceFilters.append(all, ...rootPaths.map((sourcePath) => {
+  if (!rootPaths.length) return;
+  if (rootPaths.length > 1) {
+    const all = document.createElement('button');
+    all.type = 'button';
+    all.className = 'source-chip source-all';
+    all.textContent = '全部文件夹';
+    all.classList.toggle('active', selectedSourceRoots.size === 0);
+    all.onclick = () => {
+      selectedSourceRoots.clear();
+      renderSourceFilters();
+      renderWallpapers();
+    };
+    elements.sourceFilters.append(all);
+  }
+  elements.sourceFilters.append(...rootPaths.map((sourcePath) => {
     const button = document.createElement('button');
     button.type = 'button';
-    button.textContent = folderLabel(sourcePath);
+    button.className = 'source-chip';
     button.title = sourcePath;
     button.classList.toggle('active', selectedSourceRoots.has(sourcePath));
+    const label = document.createElement('span');
+    label.textContent = folderLabel(sourcePath);
+    const remove = document.createElement('span');
+    remove.className = 'source-remove';
+    remove.textContent = '×';
+    remove.title = '移除这个文件夹来源，不删除本地文件';
+    button.append(label, remove);
     button.onclick = () => {
       if (selectedSourceRoots.has(sourcePath)) selectedSourceRoots.delete(sourcePath);
       else selectedSourceRoots.add(sourcePath);
       renderSourceFilters();
       renderWallpapers();
+    };
+    remove.onclick = (event) => {
+      event.stopPropagation();
+      removeRootPath(sourcePath);
     };
     return button;
   }));
@@ -696,6 +712,27 @@ async function chooseFolder() {
   setRootPaths(selected);
   await refresh();
 }
+async function removeRootPath(sourcePath) {
+  if (!confirm(`移除“${folderLabel(sourcePath)}”这个文件夹来源？\n本地文件不会被删除；之后需要重新添加才会再次读取。`)) return;
+  try {
+    const updatedRoots = await api.removeRoot(sourcePath);
+    setRootPaths(updatedRoots);
+    selectedWallpaperIds.clear();
+    if (rootPaths.length) {
+      await refresh();
+    } else {
+      wallpapers = [];
+      collections = await loadCollectionsForRoots();
+      renderCollectionFilter();
+      renderSourceFilters();
+      renderWallpapers();
+      elements.empty.hidden = false;
+      showMessage('已移除所有文件夹来源，本地文件没有被删除');
+    }
+  } catch (error) {
+    alert(`移除文件夹来源失败：${error.message}`);
+  }
+}
 function openRename(wallpaper) { pendingWallpaper = wallpaper; elements.input.value = wallpaper.name; elements.dialog.showModal(); elements.input.select(); }
 async function removeWallpaper(wallpaper) {
   if (!confirm(`确定删除“${wallpaper.name}”吗？\n这会永久删除整个本地壁纸文件夹及其中所有文件。`)) return;
@@ -792,8 +829,33 @@ function markdownToHtml(markdown) {
   }
   closeList(); return html;
 }
-async function openUserGuide() { if (!userGuideLoaded) { elements.guideContent.innerHTML = markdownToHtml(await api.getUserGuide()); userGuideLoaded = true; } elements.userGuideDialog.showModal(); }
-elements.openUserGuide.onclick = openUserGuide;
+async function loadUserGuideState() {
+  const state = await api.getUserGuideState?.();
+  if (state) {
+    if (!userGuideLoaded) {
+      elements.guideContent.innerHTML = markdownToHtml(state.content || '');
+      userGuideLoaded = true;
+    }
+    userGuideVersion = state.version || null;
+    return state;
+  }
+  if (!userGuideLoaded) {
+    elements.guideContent.innerHTML = markdownToHtml(await api.getUserGuide());
+    userGuideLoaded = true;
+  }
+  return { shouldShowOnStartup: true };
+}
+async function openUserGuide({ startup = false } = {}) {
+  const state = await loadUserGuideState();
+  if (startup && !state.shouldShowOnStartup) return;
+  elements.guideDontShow.checked = !state.shouldShowOnStartup;
+  elements.userGuideDialog.showModal();
+}
+elements.openUserGuide.onclick = () => openUserGuide();
+elements.userGuideDialog.addEventListener('close', async () => {
+  if (!api.setUserGuideStartupVisible || !userGuideVersion) return;
+  await api.setUserGuideStartupVisible(!elements.guideDontShow.checked).catch(() => {});
+});
 [elements.dialog, elements.collectionDialog, elements.manageDialog, elements.settingsDialog, elements.userGuideDialog, elements.steamCheckDialog, elements.supportDialog].forEach((dialog) => {
   dialog.addEventListener('click', (event) => { if (event.target === dialog) dialog.close(); });
 });
@@ -804,5 +866,5 @@ elements.openUserGuide.onclick = openUserGuide;
   if (customization.bgmPath) { bgm.src = api.toFileUrl(customization.bgmPath); bgm.loop = true; }
   setRootPaths(await api.getRoot());
   if (rootPaths.length) { await refresh(); } else { elements.empty.hidden = false; }
-  await openUserGuide();
+  await openUserGuide({ startup: true });
 })();

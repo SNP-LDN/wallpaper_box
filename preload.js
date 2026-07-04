@@ -9,6 +9,7 @@ function toLocalFileUrl(filePath) {
 contextBridge.exposeInMainWorld('wallpaperLibrary', {
   getRoot: () => ipcRenderer.invoke('library:get-root'),
   chooseRoot: () => ipcRenderer.invoke('library:choose-root'),
+  removeRoot: (rootPath) => ipcRenderer.invoke('library:remove-root', rootPath),
   scan: (rootPath) => ipcRenderer.invoke('library:scan', rootPath),
   getSteamStatusCache: () => ipcRenderer.invoke('library:get-steam-status-cache'),
   saveSteamStatusCache: (data) => ipcRenderer.invoke('library:save-steam-status-cache', data),
@@ -32,6 +33,8 @@ contextBridge.exposeInMainWorld('wallpaperLibrary', {
   saveCustomization: (data) => ipcRenderer.invoke('app:save-customization', data),
   chooseMedia: (type) => ipcRenderer.invoke('app:choose-media', type),
   getUserGuide: () => ipcRenderer.invoke('app:get-user-guide'),
+  getUserGuideState: () => ipcRenderer.invoke('app:get-user-guide-state'),
+  setUserGuideStartupVisible: (visible) => ipcRenderer.invoke('app:set-user-guide-startup-visible', visible),
   checkUpdate: () => ipcRenderer.invoke('app:check-update', true),
   installUpdate: () => ipcRenderer.invoke('app:install-update'),
   onUpdateStatus: (callback) => {
