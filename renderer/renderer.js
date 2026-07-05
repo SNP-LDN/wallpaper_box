@@ -12,7 +12,7 @@ const elements = {
   newCollectionInput: document.querySelector('#new-collection-input'), createFromDialog: document.querySelector('#create-from-dialog'),
   layoutColumns: document.querySelector('#layout-columns'), sideNav: document.querySelector('#side-nav'), sidebarCollections: document.querySelector('#sidebar-collections'),
   manageDialog: document.querySelector('#manage-collections-dialog'), manageList: document.querySelector('#manage-collection-list'), manageInput: document.querySelector('#manage-collection-input'), manageCreate: document.querySelector('#manage-create-collection'), checkSteamStatus: document.querySelector('#check-steam-status')
-  , manageBlur: document.querySelector('#manage-collection-blur'), applyBlur: document.querySelector('#apply-blur'), search: document.querySelector('#search-wallpapers'), openSettings: document.querySelector('#open-settings'), settingsDialog: document.querySelector('#settings-dialog'), background: document.querySelector('#setting-background'), theme: document.querySelector('#setting-theme'), opacity: document.querySelector('#setting-opacity'), fontSize: document.querySelector('#setting-font-size'), chooseBackground: document.querySelector('#choose-background'), backgroundLabel: document.querySelector('#background-label'), chooseBgm: document.querySelector('#choose-bgm'), chooseFont: document.querySelector('#choose-font'), bgmLabel: document.querySelector('#bgm-label'), fontLabel: document.querySelector('#font-label'), stopBgm: document.querySelector('#stop-bgm'), resetSettings: document.querySelector('#reset-settings'), openUserGuide: document.querySelector('#open-user-guide'), userGuideDialog: document.querySelector('#user-guide-dialog'), guideContent: document.querySelector('#guide-content'), guideDontShow: document.querySelector('#guide-dont-show'), checkUpdate: document.querySelector('#check-update'), installUpdate: document.querySelector('#install-update'), updateStatus: document.querySelector('#update-status')
+  , manageBlur: document.querySelector('#manage-collection-blur'), applyBlur: document.querySelector('#apply-blur'), search: document.querySelector('#search-wallpapers'), openSettings: document.querySelector('#open-settings'), settingsDialog: document.querySelector('#settings-dialog'), background: document.querySelector('#setting-background'), theme: document.querySelector('#setting-theme'), opacity: document.querySelector('#setting-opacity'), fontSize: document.querySelector('#setting-font-size'), steamGlowColor: document.querySelector('#setting-steam-glow-color'), steamGlowSize: document.querySelector('#setting-steam-glow-size'), steamAutoContentCheck: document.querySelector('#setting-steam-auto-content-check'), chooseBackground: document.querySelector('#choose-background'), backgroundLabel: document.querySelector('#background-label'), chooseBgm: document.querySelector('#choose-bgm'), chooseFont: document.querySelector('#choose-font'), bgmLabel: document.querySelector('#bgm-label'), fontLabel: document.querySelector('#font-label'), stopBgm: document.querySelector('#stop-bgm'), resetSettings: document.querySelector('#reset-settings'), openUserGuide: document.querySelector('#open-user-guide'), userGuideDialog: document.querySelector('#user-guide-dialog'), guideContent: document.querySelector('#guide-content'), guideDontShow: document.querySelector('#guide-dont-show'), checkUpdate: document.querySelector('#check-update'), installUpdate: document.querySelector('#install-update'), updateStatus: document.querySelector('#update-status')
 };
 let rootPaths = [];
 let rootPath = null;
@@ -30,20 +30,26 @@ const steamStatusByFolder = new Map();
 const steamStatusCache = {};
 let visibleWallpaperIds = [];
 let steamCheckDelaySeconds = 10;
+let activeSteamCheckId = null;
+let steamCheckInBackground = false;
+let activeSteamCheckFolderPath = null;
 const steamCheckStatuses = [
   ['unchecked', '未检测'],
   ['available', '已检测：没下架'],
   ['unavailable', '已检测：疑似下架'],
   ['login-required', '需要登录'],
+  ['content-check', '需要内容确认'],
   ['rate-limited', '请求过快'],
   ['error', '检测失败'],
   ['skipped', '已跳过'],
   ['unknown', '状态未知']
 ];
-const defaultSteamCheckStatuses = new Set(['unchecked', 'unavailable', 'login-required', 'rate-limited', 'error', 'unknown']);
+const defaultSteamCheckStatuses = new Set(['unchecked', 'unavailable', 'login-required', 'content-check', 'rate-limited', 'error', 'unknown']);
 
 function createBulkBar() {
   const statusRow = document.querySelector('.status-row');
+  if (!statusRow) return;
+  elements.bulkBar?.remove();
   const bar = document.createElement('section');
   bar.className = 'bulk-actions';
   bar.hidden = true;
@@ -63,6 +69,25 @@ function createBulkBar() {
   elements.clearSelection = bar.querySelector('#clear-selection');
   elements.bulkAddCollection = bar.querySelector('#bulk-add-collection');
   elements.bulkMove = bar.querySelector('#bulk-move');
+}
+
+function ensureBulkBar() {
+  const hasBulkControls = elements.bulkBar
+    && elements.bulkCount
+    && elements.bulkCollection
+    && elements.selectVisible
+    && elements.clearSelection
+    && elements.bulkAddCollection
+    && elements.bulkMove;
+  if (hasBulkControls) return true;
+  createBulkBar();
+  return Boolean(elements.bulkBar
+    && elements.bulkCount
+    && elements.bulkCollection
+    && elements.selectVisible
+    && elements.clearSelection
+    && elements.bulkAddCollection
+    && elements.bulkMove);
 }
 
 function createSteamCheckDialog() {
@@ -123,12 +148,28 @@ function createSteamProgressDialog() {
       <p id="steam-progress-text">准备开始...</p>
       <progress id="steam-progress-bar" value="0" max="1"></progress>
       <p class="steam-progress-note">检测过程中会按你选择的间隔休息，请保持软件打开。</p>
+      <div class="dialog-actions">
+        <button class="button secondary" type="button" id="steam-progress-cancel">取消检测</button>
+        <button class="button primary" type="button" id="steam-progress-background">后台检测</button>
+      </div>
     </form>
   `;
   document.body.append(dialog);
   elements.steamProgressDialog = dialog;
   elements.steamProgressText = dialog.querySelector('#steam-progress-text');
   elements.steamProgressBar = dialog.querySelector('#steam-progress-bar');
+  elements.steamProgressCancel = dialog.querySelector('#steam-progress-cancel');
+  elements.steamProgressBackground = dialog.querySelector('#steam-progress-background');
+
+  const mini = document.createElement('button');
+  mini.type = 'button';
+  mini.id = 'steam-progress-mini';
+  mini.hidden = true;
+  mini.innerHTML = '<strong>Steam 检测</strong><span id="steam-progress-mini-text">0 / 0</span><progress id="steam-progress-mini-bar" value="0" max="1"></progress>';
+  document.body.append(mini);
+  elements.steamProgressMini = mini;
+  elements.steamProgressMiniText = mini.querySelector('#steam-progress-mini-text');
+  elements.steamProgressMiniBar = mini.querySelector('#steam-progress-mini-bar');
 }
 
 function createSupportDialog() {
@@ -181,10 +222,19 @@ function normalizeDelaySeconds(value) {
   return Math.max(10, Math.min(Number(value) || 10, 120));
 }
 
+function isInvalidSteamTitle(title) {
+  const value = String(title || '').trim().toLowerCase();
+  return !value || /^(steam community(::|：)?\s*error|steam community|error)$/.test(value);
+}
+
 function rememberSteamStatus(wallpaper, result) {
   if (!wallpaper || !result) return;
+  const officialTitle = isInvalidSteamTitle(result.officialTitle) ? null : result.officialTitle;
+  const status = result.status === 'available' && result.officialTitle && isInvalidSteamTitle(result.officialTitle) ? 'unknown' : result.status;
   const saved = {
     ...result,
+    status,
+    officialTitle,
     rootPath: wallpaper.rootPath,
     folderName: wallpaper.originalName,
     checkedAt: Date.now()
@@ -201,21 +251,67 @@ function loadSteamStatusesForWallpapers() {
   steamStatusByFolder.clear();
   wallpapers.forEach((wallpaper) => {
     const status = steamStatusCache[persistedSteamStatusKey(wallpaper)];
+    if (status?.status === 'available' && status.officialTitle && isInvalidSteamTitle(status.officialTitle)) {
+      status.status = 'unknown';
+      status.officialTitle = null;
+      status.message = '缓存中的 Steam 标题是错误页标题，请重新检测。';
+    }
     if (status) steamStatusByFolder.set(wallpaper.folderPath, status);
   });
 }
 
-function updateSteamProgress(checked, total) {
+function updateSteamProgress(checked, total, currentName = '') {
   if (!elements.steamProgressDialog) return;
-  elements.steamProgressBar.max = Math.max(total, 1);
-  elements.steamProgressBar.value = Math.min(checked, total);
-  elements.steamProgressText.textContent = `正在检测：${checked} / ${total}`;
+  const max = Math.max(total, 1);
+  const value = Math.min(checked, total);
+  elements.steamProgressBar.max = max;
+  elements.steamProgressBar.value = value;
+  elements.steamProgressText.textContent = currentName
+    ? `正在检测：${currentName}（${checked} / ${total}）`
+    : `正在检测：${checked} / ${total}`;
+  elements.steamProgressMiniBar.max = max;
+  elements.steamProgressMiniBar.value = value;
+  elements.steamProgressMiniText.textContent = currentName
+    ? `${checked} / ${total} · ${currentName}`
+    : `${checked} / ${total}`;
+}
+
+function showSteamProgressDialog() {
+  steamCheckInBackground = false;
+  elements.steamProgressMini.hidden = true;
+  if (!elements.steamProgressDialog.open) elements.steamProgressDialog.showModal();
+}
+
+function sendSteamCheckToBackground() {
+  steamCheckInBackground = true;
+  elements.steamProgressMini.hidden = false;
+  if (elements.steamProgressDialog.open) elements.steamProgressDialog.close();
+}
+
+async function cancelSteamCheck() {
+  if (!activeSteamCheckId) return;
+  const checkId = activeSteamCheckId;
+  elements.steamProgressCancel.disabled = true;
+  elements.steamProgressText.textContent = '正在取消检测...';
+  elements.steamProgressMiniText.textContent = '正在取消...';
+  await api.cancelSteamStatusCheck?.(checkId);
+  if (activeSteamCheckId === checkId) {
+    activeSteamCheckId = null;
+    steamCheckInBackground = false;
+    activeSteamCheckFolderPath = null;
+    if (elements.steamProgressDialog.open) elements.steamProgressDialog.close();
+    elements.steamProgressMini.hidden = true;
+    elements.checkSteamStatus.disabled = false;
+    elements.refresh.disabled = false;
+    renderWallpapers();
+  }
 }
 
 async function applyOfficialTitles(results, byFolder) {
   let renamed = 0;
   for (const result of results) {
     if (result.status !== 'available' || !result.officialTitle || !result.folderPath) continue;
+    if (isInvalidSteamTitle(result.officialTitle)) continue;
     const wallpaper = byFolder.get(result.folderPath);
     if (!wallpaper || wallpaper.name === result.officialTitle) continue;
     await api.rename({ rootPath: wallpaper.rootPath, folderPath: wallpaper.folderPath, newName: result.officialTitle });
@@ -308,6 +404,7 @@ function steamStatusText(status) {
   if (status.status === 'available') return 'Steam 可访问';
   if (status.status === 'unavailable') return '疑似下架';
   if (status.status === 'login-required') return '需要登录';
+  if (status.status === 'content-check') return '内容确认';
   if (status.status === 'rate-limited') return '请求过快';
   if (status.status === 'skipped') return '未检测';
   if (status.status === 'error') return '检测失败';
@@ -363,7 +460,7 @@ function renderCollectionFilter() {
     ...collections.map((collection) => new Option(`收藏夹 · ${collection.name}`, `collection:${collection.id}`))
   );
   elements.collectionFilter.value = [...elements.collectionFilter.options].some((option) => option.value === previous) ? previous : 'all';
-  if (elements.bulkCollection) {
+  if (ensureBulkBar()) {
     elements.bulkCollection.replaceChildren(...collections.map((collection) => new Option(collection.name, collection.id)));
     elements.bulkAddCollection.disabled = selectedWallpaperIds.size === 0 || !collections.length;
   }
@@ -374,6 +471,7 @@ function createCard(wallpaper, blurPreviews = false) {
   const card = document.createElement('article');
   card.className = `wallpaper-card ${blurPreviews ? 'preview-blurred' : ''}`;
   card.classList.toggle('is-selected', selectedWallpaperIds.has(wallpaper.id));
+  card.classList.toggle('is-steam-checking', activeSteamCheckFolderPath === wallpaper.folderPath);
   const steamStatus = steamStatusByFolder.get(wallpaper.folderPath);
   if (steamStatus?.status) card.classList.add(`steam-${steamStatus.status}`);
   const preview = document.createElement('img');
@@ -391,6 +489,33 @@ function createCard(wallpaper, blurPreviews = false) {
     card.classList.toggle('is-selected', event.currentTarget.checked);
   };
   card.prepend(selector);
+  if (activeSteamCheckFolderPath === wallpaper.folderPath) {
+    const glow = document.createElement('div');
+    glow.className = 'steam-glow-blocks';
+    glow.setAttribute('aria-hidden', 'true');
+    const addGlowBlock = (edge, index, total, delayOffset = 0, position = null) => {
+      const block = document.createElement('span');
+      block.className = `edge-${edge}`;
+      if (position) {
+        Object.entries(position).forEach(([key, value]) => block.style.setProperty(key, value));
+      } else {
+        block.style.setProperty('--p', `${8 + ((index + 0.5) / total) * 84}%`);
+      }
+      block.style.setProperty('--d', `${(index + delayOffset) * 0.035}s`);
+      glow.append(block);
+    };
+    for (let index = 0; index < 16; index += 1) addGlowBlock('top', index, 16);
+    for (let index = 0; index < 20; index += 1) addGlowBlock('right', index, 20, 16);
+    for (let index = 0; index < 16; index += 1) addGlowBlock('bottom', index, 16, 36);
+    for (let index = 0; index < 20; index += 1) addGlowBlock('left', index, 20, 52);
+    [
+      ['corner-tl', '--x', 'calc(15px * var(--steam-glow-size))', '--y', 'calc(2px * var(--steam-glow-size))'], ['corner-tl', '--x', 'calc(9px * var(--steam-glow-size))', '--y', 'calc(4px * var(--steam-glow-size))'], ['corner-tl', '--x', 'calc(4px * var(--steam-glow-size))', '--y', 'calc(9px * var(--steam-glow-size))'], ['corner-tl', '--x', 'calc(2px * var(--steam-glow-size))', '--y', 'calc(15px * var(--steam-glow-size))'], ['corner-tl', '--x', 'calc(7px * var(--steam-glow-size))', '--y', 'calc(7px * var(--steam-glow-size))'],
+      ['corner-tr', '--x', 'calc(15px * var(--steam-glow-size))', '--y', 'calc(2px * var(--steam-glow-size))'], ['corner-tr', '--x', 'calc(9px * var(--steam-glow-size))', '--y', 'calc(4px * var(--steam-glow-size))'], ['corner-tr', '--x', 'calc(4px * var(--steam-glow-size))', '--y', 'calc(9px * var(--steam-glow-size))'], ['corner-tr', '--x', 'calc(2px * var(--steam-glow-size))', '--y', 'calc(15px * var(--steam-glow-size))'], ['corner-tr', '--x', 'calc(7px * var(--steam-glow-size))', '--y', 'calc(7px * var(--steam-glow-size))'],
+      ['corner-br', '--x', 'calc(15px * var(--steam-glow-size))', '--y', 'calc(2px * var(--steam-glow-size))'], ['corner-br', '--x', 'calc(9px * var(--steam-glow-size))', '--y', 'calc(4px * var(--steam-glow-size))'], ['corner-br', '--x', 'calc(4px * var(--steam-glow-size))', '--y', 'calc(9px * var(--steam-glow-size))'], ['corner-br', '--x', 'calc(2px * var(--steam-glow-size))', '--y', 'calc(15px * var(--steam-glow-size))'], ['corner-br', '--x', 'calc(7px * var(--steam-glow-size))', '--y', 'calc(7px * var(--steam-glow-size))'],
+      ['corner-bl', '--x', 'calc(15px * var(--steam-glow-size))', '--y', 'calc(2px * var(--steam-glow-size))'], ['corner-bl', '--x', 'calc(9px * var(--steam-glow-size))', '--y', 'calc(4px * var(--steam-glow-size))'], ['corner-bl', '--x', 'calc(4px * var(--steam-glow-size))', '--y', 'calc(9px * var(--steam-glow-size))'], ['corner-bl', '--x', 'calc(2px * var(--steam-glow-size))', '--y', 'calc(15px * var(--steam-glow-size))'], ['corner-bl', '--x', 'calc(7px * var(--steam-glow-size))', '--y', 'calc(7px * var(--steam-glow-size))']
+    ].forEach(([edge, xKey, xValue, yKey, yValue], index) => addGlowBlock(edge, index, 20, 72, { [xKey]: xValue, [yKey]: yValue }));
+    card.append(glow);
+  }
   card.querySelector('.preview-wrap').prepend(preview);
   if (steamStatus) {
     const badge = document.createElement('a');
@@ -475,7 +600,7 @@ function renderSteamCheckDialog() {
 }
 
 function updateBulkBar() {
-  if (!elements.bulkBar) return;
+  if (!ensureBulkBar()) return;
   const validIds = new Set(wallpapers.map((wallpaper) => wallpaper.id));
   [...selectedWallpaperIds].forEach((id) => { if (!validIds.has(id)) selectedWallpaperIds.delete(id); });
   const count = selectedWallpaperIds.size;
@@ -489,6 +614,7 @@ function updateBulkBar() {
 }
 
 async function addSelectedToCollection() {
+  if (!ensureBulkBar()) return;
   const selected = getSelectedWallpapers();
   const collectionId = elements.bulkCollection.value;
   if (!selected.length || !collectionId) return;
@@ -575,6 +701,7 @@ async function checkSteamStatuses() {
     showMessage(`正在检测 Steam 状态：0 / ${targets.length}`);
     const results = await api.checkSteamStatus({
       delayMs: delaySeconds * 1000,
+      autoContentCheck: Boolean(customization.steamAutoContentCheck),
       items: targets.map((wallpaper) => ({ rootPath: wallpaper.rootPath, folderPath: wallpaper.folderPath }))
     });
     results.forEach((result) => {
@@ -584,9 +711,10 @@ async function checkSteamStatuses() {
     const unavailable = results.filter((result) => result.status === 'unavailable').length;
     const available = results.filter((result) => result.status === 'available').length;
     const loginRequired = results.filter((result) => result.status === 'login-required').length;
+    const contentCheck = results.filter((result) => result.status === 'content-check').length;
     const rateLimited = results.filter((result) => result.status === 'rate-limited').length;
     const failed = results.filter((result) => result.status === 'error').length;
-    showMessage(`Steam 检测完成：可访问 ${available} 个，疑似下架 ${unavailable} 个，需要登录 ${loginRequired} 个，请求过快 ${rateLimited} 个，失败 ${failed} 个`);
+    showMessage(`Steam 检测完成：可访问 ${available} 个，疑似下架 ${unavailable} 个，需要登录 ${loginRequired} 个，需要内容确认 ${contentCheck} 个，请求过快 ${rateLimited} 个，失败 ${failed} 个`);
   } catch (error) {
     showMessage(`Steam 检测失败：${error.message}`);
   } finally {
@@ -611,26 +739,41 @@ async function runSteamCheck(targets, delaySeconds = 10, useOfficialTitles = fal
   const crawlDelaySeconds = normalizeDelaySeconds(delaySeconds);
   const byFolder = new Map(targets.map((wallpaper) => [wallpaper.folderPath, wallpaper]));
   const previousLabel = elements.checkSteamStatus.textContent;
+  const checkId = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  activeSteamCheckId = checkId;
+  steamCheckInBackground = false;
   elements.checkSteamStatus.disabled = true;
   elements.refresh.disabled = true;
+  elements.steamProgressCancel.disabled = false;
+  elements.steamProgressMini.hidden = true;
   updateSteamProgress(0, targets.length);
   elements.steamProgressDialog.showModal();
   const stopProgress = api.onSteamCheckProgress?.((progress) => {
-    if (!progress) return;
+    if (!progress || progress.checkId !== checkId) return;
+    if (progress.phase === 'start') {
+      activeSteamCheckFolderPath = progress.folderPath || null;
+    }
     if (progress.result?.folderPath) {
       rememberSteamStatus(byFolder.get(progress.result.folderPath), progress.result);
       saveSteamStatusCache().catch(() => {});
     }
-    showMessage(`正在检测 Steam 状态：${progress.checked} / ${progress.total}`);
-    updateSteamProgress(progress.checked, progress.total);
+    const currentName = progress.currentName || (progress.folderPath ? folderLabel(progress.folderPath) : '');
+    showMessage(currentName
+      ? `正在检测 Steam 状态：${progress.checked} / ${progress.total}，当前：${currentName}`
+      : `正在检测 Steam 状态：${progress.checked} / ${progress.total}`);
+    updateSteamProgress(progress.checked, progress.total, currentName);
     renderWallpapers();
   });
   try {
     showMessage(`正在检测 Steam 状态：0 / ${targets.length}`);
-    const results = await api.checkSteamStatus({
+    const response = await api.checkSteamStatus({
+      checkId,
       delayMs: crawlDelaySeconds * 1000,
-      items: targets.map((wallpaper) => ({ rootPath: wallpaper.rootPath, folderPath: wallpaper.folderPath }))
+      autoContentCheck: Boolean(customization.steamAutoContentCheck),
+      items: targets.map((wallpaper) => ({ rootPath: wallpaper.rootPath, folderPath: wallpaper.folderPath, name: wallpaper.name }))
     });
+    const results = Array.isArray(response) ? response : response.results || [];
+    const canceled = Boolean(response?.canceled);
     results.forEach((result) => {
       if (result.folderPath) rememberSteamStatus(byFolder.get(result.folderPath), result);
     });
@@ -643,9 +786,10 @@ async function runSteamCheck(targets, delaySeconds = 10, useOfficialTitles = fal
     const unavailable = results.filter((result) => result.status === 'unavailable').length;
     const available = results.filter((result) => result.status === 'available').length;
     const loginRequired = results.filter((result) => result.status === 'login-required').length;
+    const contentCheck = results.filter((result) => result.status === 'content-check').length;
     const rateLimited = results.filter((result) => result.status === 'rate-limited').length;
     const failed = results.filter((result) => result.status === 'error').length;
-    const summary = `Steam 检测完成：可访问 ${available} 个，疑似下架 ${unavailable} 个，需要登录 ${loginRequired} 个，请求过快 ${rateLimited} 个，失败 ${failed} 个，已更新标题 ${renamed} 个`;
+    const summary = `${canceled ? 'Steam 检测已取消' : 'Steam 检测完成'}：可访问 ${available} 个，疑似下架 ${unavailable} 个，需要登录 ${loginRequired} 个，需要内容确认 ${contentCheck} 个，请求过快 ${rateLimited} 个，失败 ${failed} 个，已更新标题 ${renamed} 个`;
     showMessage(summary);
     alert(summary);
   } catch (error) {
@@ -653,10 +797,15 @@ async function runSteamCheck(targets, delaySeconds = 10, useOfficialTitles = fal
     alert(`Steam 检测失败：${error.message}`);
   } finally {
     if (stopProgress) stopProgress();
-    elements.steamProgressDialog.close();
+    activeSteamCheckId = null;
+    steamCheckInBackground = false;
+    activeSteamCheckFolderPath = null;
+    if (elements.steamProgressDialog.open) elements.steamProgressDialog.close();
+    elements.steamProgressMini.hidden = true;
     elements.checkSteamStatus.disabled = false;
     elements.refresh.disabled = false;
     elements.checkSteamStatus.textContent = previousLabel;
+    renderWallpapers();
   }
 }
 
@@ -749,6 +898,9 @@ createBulkBar();
 createSteamCheckDialog();
 createSteamProgressDialog();
 createSupportDialog();
+elements.steamProgressCancel.onclick = cancelSteamCheck;
+elements.steamProgressBackground.onclick = sendSteamCheckToBackground;
+elements.steamProgressMini.onclick = showSteamProgressDialog;
 elements.choose.onclick = chooseFolder; elements.emptyChoose.onclick = chooseFolder; elements.refresh.onclick = refresh;
 elements.checkSteamStatus.onclick = openSteamCheckDialog;
 elements.steamCheckForm.onchange = updateSteamCheckSummary;
@@ -786,7 +938,23 @@ elements.selectVisible.onclick = () => {
 elements.clearSelection.onclick = () => { selectedWallpaperIds.clear(); renderWallpapers(); };
 elements.bulkAddCollection.onclick = addSelectedToCollection;
 elements.bulkMove.onclick = moveSelectedWallpapers;
-function applyCustomization() { const c = customization; document.documentElement.style.setProperty('--accent', c.theme || '#b6a8ff'); document.documentElement.style.setProperty('--app-opacity', `${(c.opacity ?? 80) / 100}`); document.documentElement.style.setProperty('--app-font-size', `${c.fontSize || 16}px`); document.documentElement.style.setProperty('--app-background', c.background || '#101114'); document.body.style.backgroundImage = c.backgroundImagePath ? `linear-gradient(rgb(10 10 14 / .42), rgb(10 10 14 / .72)), url("${api.toFileUrl(c.backgroundImagePath)}")` : ''; document.body.style.backgroundSize = 'cover'; document.body.style.backgroundAttachment = 'fixed'; if (c.fontPath) { const style = document.querySelector('#custom-font-style') || Object.assign(document.createElement('style'), { id: 'custom-font-style' }); style.textContent = `@font-face{font-family:UserFont;src:url('${api.toFileUrl(c.fontPath)}')} body{font-family:UserFont,"Microsoft YaHei UI",sans-serif}`; document.head.append(style); } }
+function applyCustomization() {
+  const c = customization;
+  document.documentElement.style.setProperty('--accent', c.theme || '#b6a8ff');
+  document.documentElement.style.setProperty('--app-opacity', `${(c.opacity ?? 80) / 100}`);
+  document.documentElement.style.setProperty('--app-font-size', `${c.fontSize || 16}px`);
+  document.documentElement.style.setProperty('--app-background', c.background || '#101114');
+  document.documentElement.style.setProperty('--steam-glow-color', c.steamGlowColor || '#ffffff');
+  document.documentElement.style.setProperty('--steam-glow-size', String(c.steamGlowSize || 1));
+  document.body.style.backgroundImage = c.backgroundImagePath ? `linear-gradient(rgb(10 10 14 / .42), rgb(10 10 14 / .72)), url("${api.toFileUrl(c.backgroundImagePath)}")` : '';
+  document.body.style.backgroundSize = 'cover';
+  document.body.style.backgroundAttachment = 'fixed';
+  if (c.fontPath) {
+    const style = document.querySelector('#custom-font-style') || Object.assign(document.createElement('style'), { id: 'custom-font-style' });
+    style.textContent = `@font-face{font-family:UserFont;src:url('${api.toFileUrl(c.fontPath)}')} body{font-family:UserFont,"Microsoft YaHei UI",sans-serif}`;
+    document.head.append(style);
+  }
+}
 async function saveCustomization() { await api.saveCustomization(customization); applyCustomization(); }
 function handleUpdateStatus(status) {
   if (!status) return;
@@ -794,8 +962,8 @@ function handleUpdateStatus(status) {
   elements.checkUpdate.disabled = status.state === 'checking' || status.state === 'downloading';
   elements.installUpdate.hidden = status.state !== 'downloaded';
 }
-elements.openSettings.onclick = async () => { customization = await api.getCustomization(); elements.background.value = customization.background || '#101114'; elements.theme.value = customization.theme || '#b6a8ff'; elements.opacity.value = customization.opacity ?? 80; elements.fontSize.value = customization.fontSize || 16; elements.backgroundLabel.textContent = customization.backgroundImagePath ? '已选择背景图片' : '未选择'; elements.bgmLabel.textContent = customization.bgmPath ? '已选择本地音频' : '未选择'; elements.fontLabel.textContent = customization.fontPath ? '已导入字体' : '未选择'; elements.settingsDialog.showModal(); };
-[[elements.background, 'background'], [elements.theme, 'theme'], [elements.opacity, 'opacity'], [elements.fontSize, 'fontSize']].forEach(([input, key]) => input.oninput = () => { customization[key] = key === 'opacity' || key === 'fontSize' ? Number(input.value) : input.value; saveCustomization(); });
+elements.openSettings.onclick = async () => { customization = await api.getCustomization(); elements.background.value = customization.background || '#101114'; elements.theme.value = customization.theme || '#b6a8ff'; elements.opacity.value = customization.opacity ?? 80; elements.fontSize.value = customization.fontSize || 16; elements.steamGlowColor.value = customization.steamGlowColor || '#ffffff'; elements.steamGlowSize.value = customization.steamGlowSize || 1; elements.steamAutoContentCheck.checked = Boolean(customization.steamAutoContentCheck); elements.backgroundLabel.textContent = customization.backgroundImagePath ? '已选择背景图片' : '未选择'; elements.bgmLabel.textContent = customization.bgmPath ? '已选择本地音频' : '未选择'; elements.fontLabel.textContent = customization.fontPath ? '已导入字体' : '未选择'; elements.settingsDialog.showModal(); };
+[[elements.background, 'background'], [elements.theme, 'theme'], [elements.opacity, 'opacity'], [elements.fontSize, 'fontSize'], [elements.steamGlowColor, 'steamGlowColor'], [elements.steamGlowSize, 'steamGlowSize'], [elements.steamAutoContentCheck, 'steamAutoContentCheck']].forEach(([input, key]) => input.oninput = () => { customization[key] = input.type === 'checkbox' ? input.checked : ['opacity', 'fontSize', 'steamGlowSize'].includes(key) ? Number(input.value) : input.value; saveCustomization(); });
 elements.chooseBgm.onclick = async () => { const file = await api.chooseMedia('audio'); if (file) { customization.bgmPath = file; bgm.src = api.toFileUrl(file); bgm.loop = true; await bgm.play().catch(() => {}); elements.bgmLabel.textContent = '已选择本地音频'; saveCustomization(); } };
 elements.chooseBackground.onclick = async () => { const file = await api.chooseMedia('image'); if (file) { customization.backgroundImagePath = file; elements.backgroundLabel.textContent = '已选择背景图片'; saveCustomization(); } };
 elements.chooseFont.onclick = async () => { const file = await api.chooseMedia('font'); if (file) { customization.fontPath = file; elements.fontLabel.textContent = '已导入字体'; saveCustomization(); } };
@@ -807,7 +975,7 @@ elements.checkUpdate.onclick = async () => {
 elements.installUpdate.onclick = async () => api.installUpdate();
 api.onUpdateStatus(handleUpdateStatus);
 elements.stopBgm.onclick = () => bgm.pause();
-elements.resetSettings.onclick = async () => { customization = {}; bgm.pause(); await saveCustomization(); elements.background.value = '#101114'; elements.theme.value = '#b6a8ff'; elements.opacity.value = 80; elements.fontSize.value = 16; elements.backgroundLabel.textContent = elements.bgmLabel.textContent = elements.fontLabel.textContent = '未选择'; };
+elements.resetSettings.onclick = async () => { customization = {}; bgm.pause(); await saveCustomization(); elements.background.value = '#101114'; elements.theme.value = '#b6a8ff'; elements.opacity.value = 80; elements.fontSize.value = 16; elements.steamGlowColor.value = '#ffffff'; elements.steamGlowSize.value = 1; elements.steamAutoContentCheck.checked = false; elements.backgroundLabel.textContent = elements.bgmLabel.textContent = elements.fontLabel.textContent = '未选择'; };
 function renderInlineMarkdown(text) {
   return text.replace(/[&<>"']/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char])
     .replace(/`([^`]+)`/g, '<code>$1</code>')

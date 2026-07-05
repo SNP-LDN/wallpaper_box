@@ -1,6 +1,6 @@
 {
-  "version": "1.4.3",
-  "notes": "新增 Steam 创意工坊下架检测：支持选择检测范围、保存检测状态、设置检测间隔、显示进度条和完成提示；可区分可访问、疑似下架、需要登录、请求过快等状态，并可在可访问时使用 Steam 官方标题作为应用内显示名。",
+  "version": "1.5.0",
+  "notes": "Steam 检测增强：新增内容确认识别与可选自动确认，优化下架错误页判断，修复错误页标题被误判为官方标题的问题；检测时显示当前壁纸名称，支持后台检测和取消检测，并为当前检测卡片加入可自定义颜色与大小的动态方块发光效果。",
   "github": "https://github.com/SNP-LDN/wallpaper_box/releases",
   "baidu": "https://pan.baidu.com/s/5_e1z8bEEHWcTm48az00-PA",
   "quark": "https://pan.quark.cn/s/1c8894a8bc1a"

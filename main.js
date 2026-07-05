@@ -17,6 +17,8 @@ const STEAM_CHECK_MAX_DELAY_MS = 120000;
 let mainWindow = null;
 let manualUpdateCheck = false;
 let updateReadyToInstall = false;
+const canceledSteamChecks = new Set();
+const steamContentWindows = new Map();
 
 function isPortableBuild() {
   return Boolean(process.env.PORTABLE_EXECUTABLE_DIR);
@@ -88,6 +90,17 @@ function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+async function sleepSteamCheck(ms, checkId) {
+  const step = 250;
+  let elapsed = 0;
+  while (elapsed < ms) {
+    if (checkId && canceledSteamChecks.has(checkId)) return false;
+    await sleep(Math.min(step, ms - elapsed));
+    elapsed += step;
+  }
+  return true;
+}
+
 function getWorkshopIdFromFolder(folderPath) {
   const folderName = path.basename(folderPath || '');
   return /^\d+$/.test(folderName) ? folderName : null;
@@ -95,6 +108,14 @@ function getWorkshopIdFromFolder(folderPath) {
 
 function classifySteamWorkshopPage(html) {
   const content = String(html || '').toLowerCase();
+  if (
+    content.includes('contentcheck_desc_ctn') ||
+    content.includes('contentcheck_btns_ctn') ||
+    content.includes('onclick="proceed();"') ||
+    content.includes('view item</span>')
+  ) {
+    return 'content-check';
+  }
   if (content.includes('you must be logged in to view this item')) {
     return 'login-required';
   }
@@ -102,7 +123,9 @@ function classifySteamWorkshopPage(html) {
     return 'rate-limited';
   }
   if (
+    (content.includes('id="message"') && content.includes('sorry!') && content.includes('problem accessing')) ||
     content.includes('there was a problem accessing the item') ||
+    content.includes('problem accessing the item') ||
     content.includes('an error was encountered while processing your request') ||
     content.includes('this item is either marked as hidden') ||
     content.includes('the item is either marked as hidden')
@@ -131,32 +154,136 @@ function decodeHtmlEntities(value) {
 }
 
 function extractWorkshopTitle(html) {
-  const match = String(html || '').match(/<div[^>]*class=["'][^"']*\bworkshopItemTitle\b[^"']*["'][^>]*>([\s\S]*?)<\/div>/i);
+  const content = String(html || '');
+  const match = content.match(/<div[^>]*class=["'][^"']*\bworkshopItemTitle\b[^"']*["'][^>]*>([\s\S]*?)<\/div>/i)
+    || content.match(/<meta[^>]+property=["']og:title["'][^>]+content=["']([^"']+)["']/i)
+    || content.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
   if (!match) return null;
-  const title = decodeHtmlEntities(match[1].replace(/<[^>]*>/g, '')).trim();
+  const title = decodeHtmlEntities(match[1].replace(/<[^>]*>/g, '')).replace(/\s*-\s*Steam Workshop\s*$/i, '').trim();
   return title || null;
 }
 
-async function checkSteamWorkshopItem(itemId) {
+function isInvalidSteamTitle(title) {
+  const value = String(title || '').trim().toLowerCase();
+  return !value
+    || value === 'steam community :: error'
+    || value === 'steam community'
+    || value === 'error'
+    || value.includes('there was a problem accessing')
+    || value.includes('an error was encountered');
+}
+
+function waitForWebContentsLoad(webContents, timeoutMs = 10000) {
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => {
+      cleanup();
+      resolve(false);
+    }, timeoutMs);
+    const cleanup = () => {
+      clearTimeout(timer);
+      webContents.removeListener('did-finish-load', onFinish);
+      webContents.removeListener('did-fail-load', onFail);
+    };
+    const onFinish = () => {
+      cleanup();
+      resolve(true);
+    };
+    const onFail = () => {
+      cleanup();
+      resolve(false);
+    };
+    webContents.once('did-finish-load', onFinish);
+    webContents.once('did-fail-load', onFail);
+  });
+}
+
+function withTimeout(promise, timeoutMs, message) {
+  let timer;
+  const timeout = new Promise((_resolve, reject) => {
+    timer = setTimeout(() => reject(new Error(message)), timeoutMs);
+  });
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+}
+
+async function readSteamPageAfterContentCheck(url, checkId) {
+  const window = new BrowserWindow({
+    show: false,
+    width: 980,
+    height: 720,
+    webPreferences: {
+      contextIsolation: true,
+      sandbox: true
+    }
+  });
+  if (checkId) steamContentWindows.set(checkId, window);
+  try {
+    await withTimeout(window.loadURL(url), 12000, '内容确认页面加载超时');
+    if (checkId && canceledSteamChecks.has(checkId)) throw new Error('检测已取消');
+    const clicked = await withTimeout(window.webContents.executeJavaScript(`
+      (() => {
+        const buttons = [...document.querySelectorAll('button')];
+        const viewButton = buttons.find((button) => /view item/i.test(button.innerText || ''))
+          || document.querySelector('button[onclick*="Proceed"]');
+        if (!viewButton) return false;
+        viewButton.click();
+        return true;
+      })()
+    `), 5000, '无法点击内容确认按钮');
+    if (checkId && canceledSteamChecks.has(checkId)) throw new Error('检测已取消');
+    if (clicked) {
+      await Promise.race([waitForWebContentsLoad(window.webContents, 8000), sleep(2500)]);
+    }
+    if (checkId && canceledSteamChecks.has(checkId)) throw new Error('检测已取消');
+    return await withTimeout(window.webContents.executeJavaScript('document.documentElement.outerHTML'), 5000, '读取确认后页面超时');
+  } finally {
+    if (checkId && steamContentWindows.get(checkId) === window) steamContentWindows.delete(checkId);
+    if (!window.isDestroyed()) window.destroy();
+  }
+}
+
+async function checkSteamWorkshopItem(itemId, { autoContentCheck = false, checkId = null } = {}) {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 15000);
-  const url = `${STEAM_WORKSHOP_URL}${itemId}&l=english`;
+  const url = `${STEAM_WORKSHOP_URL}${itemId}`;
+  const fetchUrl = `${url}&l=english`;
   try {
-    const response = await fetch(url, {
+    const response = await fetch(fetchUrl, {
       signal: controller.signal,
       headers: {
+        'Accept-Language': 'en-US,en;q=0.9',
         'User-Agent': `WallpaperBox/${app.getVersion()} (+local availability check)`
       }
     });
     const html = await response.text();
     const pageStatus = classifySteamWorkshopPage(html);
-    const officialTitle = extractWorkshopTitle(html);
+    const extractedTitle = extractWorkshopTitle(html);
+    const officialTitle = isInvalidSteamTitle(extractedTitle) ? null : extractedTitle;
     const base = { itemId, url, officialTitle };
     if (response.status === 429 || pageStatus === 'rate-limited') {
       return { ...base, status: 'rate-limited', message: 'Steam 提示请求过快，请稍后再试。' };
     }
     if (!response.ok && pageStatus !== 'unavailable') {
       return { ...base, status: 'error', message: `Steam returned HTTP ${response.status}` };
+    }
+    if (pageStatus === 'content-check') {
+      if (autoContentCheck) {
+        try {
+          const confirmedHtml = await readSteamPageAfterContentCheck(fetchUrl, checkId);
+          const confirmedStatus = classifySteamWorkshopPage(confirmedHtml);
+          const extractedConfirmedTitle = extractWorkshopTitle(confirmedHtml);
+          const confirmedTitle = isInvalidSteamTitle(extractedConfirmedTitle) ? null : extractedConfirmedTitle;
+          if (confirmedStatus === 'available' || confirmedTitle) {
+            return { ...base, status: 'available', officialTitle: confirmedTitle || officialTitle, message: '已自动确认 Steam 内容提示，页面可访问。' };
+          }
+          if (confirmedStatus === 'unavailable') {
+            return { ...base, status: 'unavailable', officialTitle: confirmedTitle || officialTitle, message: '自动确认内容提示后，Steam 仍显示疑似下架或不可访问。' };
+          }
+        } catch (error) {
+          return { ...base, status: 'content-check', message: `自动确认 Steam 内容提示失败：${error.message}` };
+        }
+        return { ...base, status: 'content-check', message: '已尝试自动确认 Steam 内容提示，但确认后仍未读取到作品页面。' };
+      }
+      return { ...base, status: 'content-check', message: 'Steam 要求先点击“View Item”确认年龄或内容偏好；可在设置里开启自动确认。' };
     }
     if (pageStatus === 'available') {
       return { ...base, status: 'available', message: 'Steam 页面可访问。' };
@@ -167,7 +294,7 @@ async function checkSteamWorkshopItem(itemId) {
     if (pageStatus === 'login-required') {
       return { ...base, status: 'login-required', message: '需要登录 Steam 后才能查看。' };
     }
-    return { ...base, status: 'unknown', message: '无法确认页面状态。' };
+    return { ...base, status: 'unknown', message: 'Steam 返回了页面，但软件没有识别到作品标题或已知错误提示；可能是登录、验证、地区限制或临时页面。' };
   } catch (error) {
     const aborted = error?.name === 'AbortError';
     return { itemId, url, status: 'error', message: aborted ? 'Request timed out.' : error.message };
@@ -532,13 +659,35 @@ app.whenReady().then(() => {
     return settings.steamStatusByWallpaper;
   });
 
-  ipcMain.handle('library:check-steam-status', async (event, { items, delayMs } = {}) => {
+  ipcMain.handle('library:cancel-steam-status-check', async (_event, checkId) => {
+    if (checkId) canceledSteamChecks.add(checkId);
+    const contentWindow = steamContentWindows.get(checkId);
+    if (contentWindow && !contentWindow.isDestroyed()) contentWindow.destroy();
+    steamContentWindows.delete(checkId);
+    return true;
+  });
+
+  ipcMain.handle('library:check-steam-status', async (event, { items, delayMs, checkId, autoContentCheck } = {}) => {
     const targets = Array.isArray(items) ? items : [];
     const crawlDelay = Math.max(STEAM_CHECK_MIN_DELAY_MS, Math.min(Number(delayMs) || STEAM_CHECK_DELAY_MS, STEAM_CHECK_MAX_DELAY_MS));
     const results = [];
+    let canceled = false;
+    if (checkId) canceledSteamChecks.delete(checkId);
     for (let index = 0; index < targets.length; index += 1) {
+      if (checkId && canceledSteamChecks.has(checkId)) {
+        canceled = true;
+        break;
+      }
       const target = targets[index] || {};
-      const { rootPath, folderPath } = target;
+      const { rootPath, folderPath, name } = target;
+      event.sender.send('library:steam-check-progress', {
+        checkId,
+        phase: 'start',
+        checked: index,
+        total: targets.length,
+        folderPath,
+        currentName: name || path.basename(folderPath || '')
+      });
       let result;
       if (!rootPath || !folderPath || !isInsideRoot(rootPath, folderPath) || path.dirname(folderPath) !== rootPath) {
         result = { folderPath, status: 'error', message: '本地路径不属于已添加的壁纸目录。' };
@@ -547,16 +696,26 @@ app.whenReady().then(() => {
         if (!itemId) {
           result = { folderPath, status: 'skipped', message: '文件夹名不是 Steam Workshop ID。' };
         } else {
-          result = { folderPath, ...(await checkSteamWorkshopItem(itemId)) };
+          result = { folderPath, ...(await checkSteamWorkshopItem(itemId, { autoContentCheck: Boolean(autoContentCheck), checkId })) };
         }
       }
       results.push(result);
       event.sender.send('library:steam-check-progress', {
+        checkId,
+        phase: 'done',
         checked: index + 1,
         total: targets.length,
+        folderPath,
+        currentName: name || path.basename(folderPath || ''),
         result
       });
-      if (index < targets.length - 1) await sleep(crawlDelay);
+      if (index < targets.length - 1) {
+        const completedSleep = await sleepSteamCheck(crawlDelay, checkId);
+        if (!completedSleep) {
+          canceled = true;
+          break;
+        }
+      }
     }
     const settings = await getSettings();
     const statusCache = normalizeSteamStatusCache(settings);
@@ -572,7 +731,8 @@ app.whenReady().then(() => {
     });
     settings.steamStatusByWallpaper = statusCache;
     await saveSettings(settings);
-    return results;
+    if (checkId) canceledSteamChecks.delete(checkId);
+    return { results, canceled };
   });
 
   ipcMain.handle('library:rename', async (_event, { rootPath, folderPath, newName }) => {

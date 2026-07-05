@@ -14,6 +14,7 @@ contextBridge.exposeInMainWorld('wallpaperLibrary', {
   getSteamStatusCache: () => ipcRenderer.invoke('library:get-steam-status-cache'),
   saveSteamStatusCache: (data) => ipcRenderer.invoke('library:save-steam-status-cache', data),
   checkSteamStatus: (data) => ipcRenderer.invoke('library:check-steam-status', data),
+  cancelSteamStatusCheck: (checkId) => ipcRenderer.invoke('library:cancel-steam-status-check', checkId),
   onSteamCheckProgress: (callback) => {
     const listener = (_event, progress) => callback(progress);
     ipcRenderer.on('library:steam-check-progress', listener);
