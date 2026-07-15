@@ -14,6 +14,38 @@ const STEAM_WORKSHOP_URL = 'https://steamcommunity.com/sharedfiles/filedetails/?
 const STEAM_CHECK_DELAY_MS = 10000;
 const STEAM_CHECK_MIN_DELAY_MS = 10000;
 const STEAM_CHECK_MAX_DELAY_MS = 120000;
+const SETTINGS_DIR_NAMES = ['壁纸盒', 'wallpaper-local-library', 'Wallpaper Box', 'Electron'];
+const SETTINGS_MIGRATION_VERSION = 1;
+const MAIN_EN_TEXT = {
+  'GitHub': 'GitHub',
+  '百度网盘': 'Baidu Netdisk',
+  '夸克网盘': 'Quark Cloud',
+  '关闭': 'Close',
+  '稍后': 'Later',
+  '应用内下载': 'Download in app',
+  '立即重启安装': 'Restart and install now',
+  '选择 Wallpaper 保存目录': 'Choose Wallpaper save directory',
+  '选择要移动到的文件夹': 'Choose destination folder',
+  '选择要关联的程序或文件': 'Choose program or file to link',
+  '选择图片': 'Choose image',
+  '选择音频': 'Choose audio',
+  '导入字体': 'Import font',
+  '发现新版本': 'New version found',
+  '检查更新': 'Check updates',
+  '检查更新失败': 'Update check failed',
+  '更新已准备好': 'Update ready',
+  '当前已经是最新版本。': 'You are already on the latest version.',
+  '请选择一个下载入口。': 'Choose a download source.',
+  '安装版可以在应用内下载更新，也可以打开下载入口手动下载。': 'Installed builds can download updates in app, or open a download source manually.',
+  '更新已下载，重启后即可安装。': 'Update downloaded. Restart to install.',
+  '是否现在重启应用并安装更新？': 'Restart the app and install the update now?',
+  '检查更新失败：无法连接备用更新源。': 'Update check failed: unable to connect to the fallback update source.',
+  '你也可以通过下面的入口手动查看下载页面。': 'You can also open a download page manually below.',
+  '正在检查备用更新源...': 'Checking fallback update source...',
+  '正在检查更新...': 'Checking for updates...',
+  '便携版会通过备用更新源检查新版本。': 'Portable builds check the fallback update source.',
+  'Update checks are disabled in development mode.': 'Update checks are disabled in development mode.'
+};
 let mainWindow = null;
 let manualUpdateCheck = false;
 let updateReadyToInstall = false;
@@ -28,22 +60,171 @@ function settingsPath() {
   return path.join(app.getPath('userData'), 'settings.json');
 }
 
-async function getSettings() {
+function settingsPathCandidates() {
+  const current = settingsPath();
+  const appData = app.getPath('appData');
+  const candidates = [
+    current,
+    ...SETTINGS_DIR_NAMES.map((name) => path.join(appData, name, 'settings.json'))
+  ];
+  const seen = new Set();
+  return candidates.filter((candidate) => {
+    const key = canonicalPath(candidate);
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
+async function readSettingsFile(filePath) {
   try {
-    return JSON.parse(await fs.readFile(settingsPath(), 'utf8'));
+    return JSON.parse(await fs.readFile(filePath, 'utf8'));
   } catch {
-    return {};
+    return null;
   }
+}
+
+function mergeObjectMaps(base, extra) {
+  return { ...(extra || {}), ...(base || {}) };
+}
+
+function mergeRootMaps(base, extra) {
+  const merged = { ...(extra || {}) };
+  Object.entries(base || {}).forEach(([rootPath, values]) => {
+    merged[rootPath] = mergeObjectMaps(values, merged[rootPath]);
+  });
+  return merged;
+}
+
+function mergeCollections(baseCollections, extraCollections) {
+  const merged = [];
+  [...(extraCollections || []), ...(baseCollections || [])].forEach((collection) => {
+    if (!collection?.name) return;
+    const existing = merged.find((item) => item.id === collection.id || item.name === collection.name);
+    const wallpaperIds = Array.isArray(collection.wallpaperIds) ? collection.wallpaperIds : [];
+    if (existing) {
+      existing.wallpaperIds = [...new Set([...(existing.wallpaperIds || []), ...wallpaperIds])];
+      existing.blurPreviews = Boolean(existing.blurPreviews || collection.blurPreviews);
+    } else {
+      merged.push({
+        ...collection,
+        id: collection.id || `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+        wallpaperIds: [...new Set(wallpaperIds)],
+        blurPreviews: Boolean(collection.blurPreviews)
+      });
+    }
+  });
+  return merged;
+}
+
+function mergeApplicationShelf(base, extra) {
+  const baseShelf = getApplicationData({ applicationShelf: base });
+  const extraShelf = getApplicationData({ applicationShelf: extra });
+  return {
+    wallpaperIds: [...new Set([...extraShelf.wallpaperIds, ...baseShelf.wallpaperIds])],
+    programs: { ...extraShelf.programs, ...baseShelf.programs }
+  };
+}
+
+function mergeSettings(base, extra) {
+  if (!extra) return base || {};
+  if (!base) return extra || {};
+  const merged = { ...extra, ...base };
+  merged.libraryRoots = compactLibraryRoots([...normalizeLibraryRoots(extra), ...normalizeLibraryRoots(base)]);
+  merged.libraryRoot = merged.libraryRoots[0] || base.libraryRoot || extra.libraryRoot || null;
+  merged.favoritesByRoot = mergeRootMaps(base.favoritesByRoot, extra.favoritesByRoot);
+  merged.displayNamesByRoot = mergeRootMaps(base.displayNamesByRoot, extra.displayNamesByRoot);
+  merged.collections = mergeCollections(getGlobalCollections(base), getGlobalCollections(extra));
+  merged.steamStatusByWallpaper = mergeObjectMaps(base.steamStatusByWallpaper, extra.steamStatusByWallpaper);
+  merged.applicationShelf = mergeApplicationShelf(base.applicationShelf, extra.applicationShelf);
+  merged.customization = { ...(extra.customization || {}), ...(base.customization || {}) };
+  return merged;
+}
+
+function hasSettingsUserData(settings) {
+  if (!settings) return false;
+  if (Object.values(settings.favoritesByRoot || {}).some((favorites) => Object.keys(favorites || {}).length > 0)) return true;
+  if (Object.keys(settings.collectionsByRoot || {}).length > 0) return true;
+  if (getGlobalCollections(settings).some((collection) => (collection.wallpaperIds || []).length > 0)) return true;
+  if (Object.values(settings.displayNamesByRoot || {}).some((names) => Object.keys(names || {}).length > 0)) return true;
+  const applicationShelf = getApplicationData(settings);
+  return applicationShelf.wallpaperIds.length > 0 || Object.keys(applicationShelf.programs).length > 0;
+}
+
+async function getSettings() {
+  const candidates = settingsPathCandidates();
+  const [current, ...legacySettings] = await Promise.all(candidates.map(readSettingsFile));
+  if (current?.settingsMigrationVersion === SETTINGS_MIGRATION_VERSION) return current || {};
+  const legacyWithData = legacySettings.filter(hasSettingsUserData);
+  if (!legacyWithData.length) return current || {};
+  const migrated = [current || {}, ...legacyWithData].reduce((settings, next) => mergeSettings(settings, next), {});
+  migrated.settingsMigrationVersion = SETTINGS_MIGRATION_VERSION;
+  await saveSettings(migrated);
+  return migrated;
 }
 
 async function saveSettings(settings) {
   await fs.writeFile(settingsPath(), JSON.stringify(settings, null, 2), 'utf8');
 }
 
+function translateMainText(text, language) {
+  if (language !== 'en-US') return text;
+  return MAIN_EN_TEXT[text] || String(text || '')
+    .replace(/^发现新版本 v(.+)$/, 'New version found: v$1')
+    .replace(/^v(.+) 已下载完成$/, 'v$1 downloaded')
+    .replace(/^检查更新失败：(.+)$/, 'Update check failed: $1')
+    .replace(/^Downloading update\.\.\. (.+)$/, 'Downloading update... $1');
+}
+
+async function getMainLanguage() {
+  return (await getSettings()).customization?.language || 'zh-CN';
+}
+
+async function mainText(text) {
+  return translateMainText(text, await getMainLanguage());
+}
+
+function mainTextWithLanguage(text, language) {
+  return translateMainText(text, language);
+}
+
 function getLibraryData(settings, rootPath) {
   return {
     favorites: settings.favoritesByRoot?.[rootPath] || {},
     collections: getGlobalCollections(settings)
+  };
+}
+
+function isFavoriteWallpaper(settings, rootPath, folderName) {
+  if (settings.favoritesByRoot?.[rootPath]?.[folderName]) return true;
+  return Object.values(settings.favoritesByRoot || {}).some((favorites) => Boolean(favorites?.[folderName]));
+}
+
+function collectionHasWallpaper(collection, wallpaperId, folderName) {
+  return (collection.wallpaperIds || []).some((id) => (
+    id === wallpaperId || id === folderName || String(id).endsWith(`::${folderName}`)
+  ));
+}
+
+function removeWallpaperAliases(wallpaperIds, wallpaperId, folderName) {
+  return (wallpaperIds || []).filter((id) => (
+    id !== wallpaperId && id !== folderName && !String(id).endsWith(`::${folderName}`)
+  ));
+}
+
+function removeFavoriteAliases(settings, folderNames) {
+  const names = new Set(Array.isArray(folderNames) ? folderNames : [folderNames]);
+  Object.values(settings.favoritesByRoot || {}).forEach((favorites) => {
+    if (!favorites) return;
+    names.forEach((name) => delete favorites[name]);
+  });
+}
+
+function getApplicationData(settings) {
+  const source = settings.applicationShelf || {};
+  return {
+    wallpaperIds: [...new Set(Array.isArray(source.wallpaperIds) ? source.wallpaperIds : [])],
+    programs: source.programs && typeof source.programs === 'object' ? { ...source.programs } : {}
   };
 }
 
@@ -345,6 +526,23 @@ async function updateCollections(updater) {
   return { collections };
 }
 
+async function updateApplicationData(updater) {
+  const settings = await getSettings();
+  const applicationShelf = getApplicationData(settings);
+  updater(applicationShelf);
+  applicationShelf.wallpaperIds = [...new Set(applicationShelf.wallpaperIds)];
+  settings.applicationShelf = applicationShelf;
+  await saveSettings(settings);
+  return applicationShelf;
+}
+
+function wallpaperIdFromPaths(rootPath, folderPath) {
+  if (!isInsideRoot(rootPath, folderPath) || path.dirname(folderPath) !== rootPath) {
+    throw new Error('Invalid operation.');
+  }
+  return wallpaperKey(rootPath, path.basename(folderPath));
+}
+
 async function getFolderSize(folderPath) {
   let total = 0;
   const entries = await fs.readdir(folderPath, { withFileTypes: true });
@@ -362,7 +560,8 @@ async function getFolderSize(folderPath) {
 async function scanLibrary(rootPath) {
   const settings = await getSettings();
   const displayNames = settings.displayNamesByRoot?.[rootPath] || {};
-  const { favorites, collections } = getLibraryData(settings, rootPath);
+  const { collections } = getLibraryData(settings, rootPath);
+  const applicationShelf = getApplicationData(settings);
   const entries = await fs.readdir(rootPath, { withFileTypes: true });
   const folders = entries.filter((entry) => entry.isDirectory());
   const wallpapers = await Promise.all(folders.map(async (folder) => {
@@ -377,14 +576,17 @@ async function scanLibrary(rootPath) {
     if (!preview) return null;
     const previewPath = path.join(folderPath, preview.name);
     const stat = await fs.stat(folderPath);
+    const id = wallpaperKey(rootPath, folder.name);
     return {
-      id: wallpaperKey(rootPath, folder.name),
+      id,
       name: displayNames[folder.name] || folder.name,
       originalName: folder.name,
       rootPath,
       rootName: path.basename(rootPath) || rootPath,
-      favorite: Boolean(favorites[folder.name]),
-      collectionIds: collections.filter((collection) => collection.wallpaperIds.includes(wallpaperKey(rootPath, folder.name))).map((collection) => collection.id),
+      favorite: isFavoriteWallpaper(settings, rootPath, folder.name),
+      collectionIds: collections.filter((collection) => collectionHasWallpaper(collection, id, folder.name)).map((collection) => collection.id),
+      inApplicationShelf: applicationShelf.wallpaperIds.includes(id),
+      applicationPath: applicationShelf.programs[id] || null,
       folderPath,
       previewPath,
       previewType: path.extname(preview.name).toLowerCase(),
@@ -493,12 +695,13 @@ function compareVersions(a, b) {
 }
 
 async function showDownloadLinksDialog({ title, message, detail, type = 'info' }) {
+  const language = await getMainLanguage();
   const result = await dialog.showMessageBox(mainWindow, {
     type,
-    title,
-    message,
-    detail,
-    buttons: ['GitHub', '百度网盘', '夸克网盘', '关闭'],
+    title: mainTextWithLanguage(title, language),
+    message: mainTextWithLanguage(message, language),
+    detail: mainTextWithLanguage(detail, language),
+    buttons: ['GitHub', '百度网盘', '夸克网盘', '关闭'].map((text) => mainTextWithLanguage(text, language)),
     defaultId: 0,
     cancelId: 3
   });
@@ -528,7 +731,7 @@ async function checkFallbackUpdate({ silent = false, notifyAvailable = false } =
   } catch (error) {
     const status = { state: 'error', message: '检查更新失败：无法连接备用更新源。' };
     sendUpdateStatus(status);
-    if (!silent) await showDownloadLinksDialog({ type: 'error', title: '检查更新失败', message: status.message, detail: `${error.message}\n\n你也可以通过下面的入口手动查看下载页面。` });
+    if (!silent) await showDownloadLinksDialog({ type: 'error', title: '检查更新失败', message: status.message, detail: `${error.message}\n\n${await mainText('你也可以通过下面的入口手动查看下载页面。')}` });
     return status;
   }
 }
@@ -547,12 +750,13 @@ function setupAutoUpdater() {
 
   autoUpdater.on('update-available', async (info) => {
     sendUpdateStatus({ state: 'available', version: info.version, message: `发现新版本 v${info.version}` });
+    const language = await getMainLanguage();
     const result = await dialog.showMessageBox(mainWindow, {
       type: 'info',
-      title: '发现新版本',
-      message: `发现新版本 v${info.version}`,
-      detail: '安装版可以在应用内下载更新，也可以打开下载入口手动下载。',
-      buttons: ['应用内下载', 'GitHub', '百度网盘', '夸克网盘', '稍后'],
+      title: mainTextWithLanguage('发现新版本', language),
+      message: mainTextWithLanguage(`发现新版本 v${info.version}`, language),
+      detail: mainTextWithLanguage('安装版可以在应用内下载更新，也可以打开下载入口手动下载。', language),
+      buttons: ['应用内下载', 'GitHub', '百度网盘', '夸克网盘', '稍后'].map((text) => mainTextWithLanguage(text, language)),
       defaultId: 0,
       cancelId: 4
     });
@@ -567,7 +771,13 @@ function setupAutoUpdater() {
   autoUpdater.on('update-not-available', () => {
     const status = { state: 'not-available', message: '当前已经是最新版本。' };
     sendUpdateStatus(status);
-    if (manualUpdateCheck) dialog.showMessageBox(mainWindow, { type: 'info', title: '检查更新', message: status.message });
+    if (manualUpdateCheck) {
+      getMainLanguage().then((language) => dialog.showMessageBox(mainWindow, {
+        type: 'info',
+        title: mainTextWithLanguage('检查更新', language),
+        message: mainTextWithLanguage(status.message, language)
+      }));
+    }
     manualUpdateCheck = false;
   });
 
@@ -578,12 +788,13 @@ function setupAutoUpdater() {
   autoUpdater.on('update-downloaded', async (info) => {
     updateReadyToInstall = true;
     sendUpdateStatus({ state: 'downloaded', version: info.version, message: '更新已下载，重启后即可安装。' });
+    const language = await getMainLanguage();
     const result = await dialog.showMessageBox(mainWindow, {
       type: 'info',
-      title: '更新已准备好',
-      message: `v${info.version} 已下载完成`,
-      detail: '是否现在重启应用并安装更新？',
-      buttons: ['立即重启安装', '稍后'],
+      title: mainTextWithLanguage('更新已准备好', language),
+      message: mainTextWithLanguage(`v${info.version} 已下载完成`, language),
+      detail: mainTextWithLanguage('是否现在重启应用并安装更新？', language),
+      buttons: ['立即重启安装', '稍后'].map((text) => mainTextWithLanguage(text, language)),
       defaultId: 0,
       cancelId: 1
     });
@@ -627,7 +838,7 @@ app.whenReady().then(() => {
 
   ipcMain.handle('library:choose-root', async () => {
     const result = await dialog.showOpenDialog({
-      title: '选择 Wallpaper 保存目录',
+      title: await mainText('选择 Wallpaper 保存目录'),
       properties: ['openDirectory', 'createDirectory', 'multiSelections']
     });
     if (result.canceled || !result.filePaths[0]) return null;
@@ -769,11 +980,19 @@ app.whenReady().then(() => {
       const originalName = path.basename(folderPath);
       delete data.favorites[originalName];
     });
+    const settingsAfterFavoriteRemoval = await getSettings();
+    removeFavoriteAliases(settingsAfterFavoriteRemoval, path.basename(folderPath));
+    await saveSettings(settingsAfterFavoriteRemoval);
     await updateCollections((collections) => {
       const removedId = wallpaperKey(rootPath, path.basename(folderPath));
       collections.forEach((collection) => {
-        collection.wallpaperIds = collection.wallpaperIds.filter((id) => id !== removedId);
+        collection.wallpaperIds = removeWallpaperAliases(collection.wallpaperIds, removedId, path.basename(folderPath));
       });
+    });
+    await updateApplicationData((applicationShelf) => {
+      const removedId = wallpaperKey(rootPath, path.basename(folderPath));
+      applicationShelf.wallpaperIds = applicationShelf.wallpaperIds.filter((id) => id !== removedId);
+      delete applicationShelf.programs[removedId];
     });
   });
 
@@ -786,7 +1005,7 @@ app.whenReady().then(() => {
       }
     }
     const result = await dialog.showOpenDialog({
-      title: '选择要移动到的文件夹',
+      title: await mainText('选择要移动到的文件夹'),
       properties: ['openDirectory', 'createDirectory']
     });
     if (result.canceled || !result.filePaths[0]) return { moved: 0, canceled: true };
@@ -817,11 +1036,21 @@ app.whenReady().then(() => {
         delete data.favorites[name];
       });
     });
+    const settingsAfterFavoriteRemoval = await getSettings();
+    removeFavoriteAliases(settingsAfterFavoriteRemoval, movedNames);
+    await saveSettings(settingsAfterFavoriteRemoval);
     await updateCollections((collections) => {
       const movedIdSet = new Set(movedNames.map((name) => wallpaperKey(rootPath, name)));
       collections.forEach((collection) => {
-        collection.wallpaperIds = collection.wallpaperIds.filter((id) => !movedIdSet.has(id));
+        movedNames.forEach((name) => {
+          collection.wallpaperIds = removeWallpaperAliases(collection.wallpaperIds, wallpaperKey(rootPath, name), name);
+        });
       });
+    });
+    await updateApplicationData((applicationShelf) => {
+      const movedIdSet = new Set(movedNames.map((name) => wallpaperKey(rootPath, name)));
+      applicationShelf.wallpaperIds = applicationShelf.wallpaperIds.filter((id) => !movedIdSet.has(id));
+      movedIdSet.forEach((id) => delete applicationShelf.programs[id]);
     });
     return { moved };
   });
@@ -855,16 +1084,17 @@ app.whenReady().then(() => {
       : type === 'image'
         ? [{ name: 'Files', extensions: ['jpg', 'jpeg', 'png', 'webp', 'gif'] }]
         : [{ name: 'Files', extensions: ['mp3', 'wav', 'ogg', 'm4a', 'flac'] }];
-    const result = await dialog.showOpenDialog({ properties: ['openFile'], filters });
+    const title = type === 'font' ? '导入字体' : type === 'image' ? '选择图片' : '选择音频';
+    const result = await dialog.showOpenDialog({ title: await mainText(title), properties: ['openFile'], filters });
     return result.canceled ? null : result.filePaths[0];
   });
-  ipcMain.handle('app:get-user-guide', async () => fs.readFile(path.join(__dirname, 'USER_GUIDE.md'), 'utf8'));
+  ipcMain.handle('app:get-user-guide', async () => fs.readFile(path.join(__dirname, 'USER_GUIDE.zh-CN.md'), 'utf8'));
   ipcMain.handle('app:get-user-guide-state', async () => {
     const settings = await getSettings();
     const appVersion = app.getVersion();
     return {
       version: appVersion,
-      content: await fs.readFile(path.join(__dirname, 'USER_GUIDE.md'), 'utf8'),
+      content: await fs.readFile(path.join(__dirname, 'USER_GUIDE.zh-CN.md'), 'utf8'),
       shouldShowOnStartup: settings.userGuideDismissedVersion !== appVersion
     };
   });
@@ -915,21 +1145,29 @@ app.whenReady().then(() => {
   ipcMain.handle('collections:toggle-favorite', async (_event, { rootPath, folderPath }) => {
     if (!isInsideRoot(rootPath, folderPath)) throw new Error('Invalid operation.');
     const originalName = path.basename(folderPath);
-    const data = await updateLibraryData(rootPath, (library) => {
-      if (library.favorites[originalName]) delete library.favorites[originalName];
-      else library.favorites[originalName] = true;
-    });
-    return Boolean(data.favorites[originalName]);
+    const settings = await getSettings();
+    const nextFavorite = !isFavoriteWallpaper(settings, rootPath, originalName);
+    settings.favoritesByRoot = settings.favoritesByRoot || {};
+    if (nextFavorite) {
+      settings.favoritesByRoot[rootPath] = { ...(settings.favoritesByRoot[rootPath] || {}), [originalName]: true };
+    } else {
+      Object.values(settings.favoritesByRoot).forEach((favorites) => {
+        if (favorites) delete favorites[originalName];
+      });
+    }
+    await saveSettings(settings);
+    return nextFavorite;
   });
 
   ipcMain.handle('collections:toggle-wallpaper', async (_event, { rootPath, folderPath, collectionId }) => {
     if (!isInsideRoot(rootPath, folderPath)) throw new Error('Invalid operation.');
-    const wallpaperId = wallpaperKey(rootPath, path.basename(folderPath));
+    const folderName = path.basename(folderPath);
+    const wallpaperId = wallpaperKey(rootPath, folderName);
     return updateCollections((collections) => {
       const collection = collections.find((item) => item.id === collectionId);
       if (!collection) throw new Error('Invalid operation.');
-      if (collection.wallpaperIds.includes(wallpaperId)) {
-        collection.wallpaperIds = collection.wallpaperIds.filter((id) => id !== wallpaperId);
+      if (collectionHasWallpaper(collection, wallpaperId, folderName)) {
+        collection.wallpaperIds = removeWallpaperAliases(collection.wallpaperIds, wallpaperId, folderName);
       } else collection.wallpaperIds.push(wallpaperId);
     });
   });
@@ -950,6 +1188,63 @@ app.whenReady().then(() => {
       wallpaperIds.forEach((id) => existing.add(id));
       collection.wallpaperIds = [...existing];
     });
+  });
+
+  ipcMain.handle('applications:toggle-wallpaper', async (_event, { rootPath, folderPath }) => {
+    const wallpaperId = wallpaperIdFromPaths(rootPath, folderPath);
+    return updateApplicationData((applicationShelf) => {
+      if (applicationShelf.wallpaperIds.includes(wallpaperId)) {
+        applicationShelf.wallpaperIds = applicationShelf.wallpaperIds.filter((id) => id !== wallpaperId);
+      } else {
+        applicationShelf.wallpaperIds.push(wallpaperId);
+      }
+    });
+  });
+
+  ipcMain.handle('applications:add-many', async (_event, { rootPath, folderPaths }) => {
+    const pathsToAdd = Array.isArray(folderPaths) ? [...new Set(folderPaths)] : [];
+    if (!rootPath || !pathsToAdd.length) return getApplicationData(await getSettings());
+    const wallpaperIds = pathsToAdd.map((folderPath) => wallpaperIdFromPaths(rootPath, folderPath));
+    return updateApplicationData((applicationShelf) => {
+      const existing = new Set(applicationShelf.wallpaperIds);
+      wallpaperIds.forEach((id) => existing.add(id));
+      applicationShelf.wallpaperIds = [...existing];
+    });
+  });
+
+  ipcMain.handle('applications:choose-program', async (_event, { rootPath, folderPath }) => {
+    const wallpaperId = wallpaperIdFromPaths(rootPath, folderPath);
+    const result = await dialog.showOpenDialog(mainWindow, {
+      title: await mainText('选择要关联的程序或文件'),
+      properties: ['openFile'],
+      filters: [
+        { name: '常用程序和媒体', extensions: ['exe', 'bat', 'cmd', 'lnk', 'ps1', 'mp4', 'mkv', 'mov', 'avi', 'mp3', 'wav', 'flac', 'm4a'] },
+        { name: '所有文件', extensions: ['*'] }
+      ]
+    });
+    if (result.canceled || !result.filePaths[0]) return null;
+    const programPath = result.filePaths[0];
+    await updateApplicationData((applicationShelf) => {
+      if (!applicationShelf.wallpaperIds.includes(wallpaperId)) applicationShelf.wallpaperIds.push(wallpaperId);
+      applicationShelf.programs[wallpaperId] = programPath;
+    });
+    return programPath;
+  });
+
+  ipcMain.handle('applications:launch-program', async (_event, programPath) => {
+    const cleanPath = String(programPath || '').trim();
+    if (!cleanPath || !(await pathExists(cleanPath))) throw new Error('关联的程序不存在。');
+    const result = await shell.openPath(cleanPath);
+    if (result) throw new Error(result);
+    return true;
+  });
+
+  ipcMain.handle('applications:open-program-folder', async (_event, programPath) => {
+    const cleanPath = String(programPath || '').trim();
+    if (!cleanPath || !(await pathExists(cleanPath))) throw new Error('关联的程序不存在。');
+    const result = await shell.openPath(path.dirname(cleanPath));
+    if (result) throw new Error(result);
+    return true;
   });
 
   ipcMain.handle('library:open-folder', async (_event, folderPath) => shell.openPath(folderPath));

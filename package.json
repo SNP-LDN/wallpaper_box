@@ -1,6 +1,6 @@
 {
   "name": "wallpaper-local-library",
-  "version": "1.5.0",
+  "version": "2.0.0",
   "description": "壁纸盒：本地 Wallpaper 壁纸文件夹管理器",
   "main": "main.js",
   "scripts": {
@@ -33,8 +33,9 @@
       "renderer/**/*",
       "assets/**/*",
       "support_me/**/*",
-      "USER_GUIDE.md",
-      "CHANGELOG.md",
+      "README*.md",
+      "USER_GUIDE*.md",
+      "CHANGELOG*.md",
       "README_EXE.txt",
       "package.json"
     ],

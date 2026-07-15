@@ -1,6 +1,6 @@
 {
-  "version": "1.5.0",
-  "notes": "Steam 检测增强：新增内容确认识别与可选自动确认，优化下架错误页判断，修复错误页标题被误判为官方标题的问题；检测时显示当前壁纸名称，支持后台检测和取消检测，并为当前检测卡片加入可自定义颜色与大小的动态方块发光效果。",
+  "version": "2.0.0",
+  "notes": "新增中文 / English 双语界面，可在设置中切换；新增“应用”收藏页和程序关联启动能力；优化 Steam 检测已选壁纸范围、标题替换稳定性，并兼容恢复旧版本收藏夹与喜欢数据。",
   "github": "https://github.com/SNP-LDN/wallpaper_box/releases",
   "baidu": "https://pan.baidu.com/s/5_e1z8bEEHWcTm48az00-PA",
   "quark": "https://pan.quark.cn/s/1c8894a8bc1a"
