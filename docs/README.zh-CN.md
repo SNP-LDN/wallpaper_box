@@ -1,8 +1,8 @@
 # 壁纸盒
 
-语言： [中文](README.zh-CN.md) | [English](README.en-US.md)
+语言： [中文](../README.md) | [English](README.en-US.md)
 
-<img src="assets/logo.png" alt="壁纸盒 Logo" width="180" />
+<img src="../assets/logo.png" alt="壁纸盒 Logo" width="180" />
 
 一个用于管理 Wallpaper Engine 本地壁纸文件夹的轻量桌面应用。它不会上传壁纸文件，也不需要开启 Wallpaper Engine。
 

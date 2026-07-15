@@ -2,7 +2,7 @@
 
 语言： [中文](USER_GUIDE.zh-CN.md) | [English](USER_GUIDE.en-US.md)
 
-<img src="assets/logo.png" alt="壁纸盒 Logo" width="180" />
+<img src="../assets/logo.png" alt="壁纸盒 Logo" width="180" />
 
 壁纸盒用于浏览和管理仍保留在本地磁盘中的 Wallpaper Engine 壁纸资源。它不会上传壁纸文件，也不需要开启 Wallpaper Engine。
 

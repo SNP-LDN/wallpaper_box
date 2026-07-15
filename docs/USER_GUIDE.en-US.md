@@ -2,7 +2,7 @@
 
 Language: [English](USER_GUIDE.en-US.md) | [中文](USER_GUIDE.zh-CN.md)
 
-<img src="assets/logo.png" alt="Wallpaper Box Logo" width="180" />
+<img src="../assets/logo.png" alt="Wallpaper Box Logo" width="180" />
 
 Wallpaper Box helps you browse and manage local Wallpaper Engine folders. It does not upload wallpaper files, and it does not require Wallpaper Engine to be running.
 

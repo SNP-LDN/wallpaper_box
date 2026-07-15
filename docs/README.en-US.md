@@ -1,8 +1,8 @@
 # Wallpaper Box
 
-Language: [English](README.en-US.md) | [中文](README.zh-CN.md)
+Language: [English](README.en-US.md) | [中文](../README.md)
 
-<img src="assets/logo.png" alt="Wallpaper Box Logo" width="180" />
+<img src="../assets/logo.png" alt="Wallpaper Box Logo" width="180" />
 
 Wallpaper Box is a lightweight desktop app for managing local Wallpaper Engine folders. It does not upload wallpaper files, and it does not require Wallpaper Engine to be running.
 

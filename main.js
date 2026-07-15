@@ -1088,13 +1088,13 @@ app.whenReady().then(() => {
     const result = await dialog.showOpenDialog({ title: await mainText(title), properties: ['openFile'], filters });
     return result.canceled ? null : result.filePaths[0];
   });
-  ipcMain.handle('app:get-user-guide', async () => fs.readFile(path.join(__dirname, 'USER_GUIDE.zh-CN.md'), 'utf8'));
+  ipcMain.handle('app:get-user-guide', async () => fs.readFile(path.join(__dirname, 'docs', 'USER_GUIDE.zh-CN.md'), 'utf8'));
   ipcMain.handle('app:get-user-guide-state', async () => {
     const settings = await getSettings();
     const appVersion = app.getVersion();
     return {
       version: appVersion,
-      content: await fs.readFile(path.join(__dirname, 'USER_GUIDE.zh-CN.md'), 'utf8'),
+      content: await fs.readFile(path.join(__dirname, 'docs', 'USER_GUIDE.zh-CN.md'), 'utf8'),
       shouldShowOnStartup: settings.userGuideDismissedVersion !== appVersion
     };
   });

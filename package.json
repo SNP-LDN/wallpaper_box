@@ -33,9 +33,8 @@
       "renderer/**/*",
       "assets/**/*",
       "support_me/**/*",
-      "README*.md",
-      "USER_GUIDE*.md",
-      "CHANGELOG*.md",
+      "README.md",
+      "docs/**/*.md",
       "README_EXE.txt",
       "package.json"
     ],
