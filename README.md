@@ -1,6 +1,6 @@
 # 壁纸盒
 
-Language: [English](docs/README.en-US.md)
+Other Language: [English](docs/README.en-US.md)
 
 <img src="assets/logo.png" alt="壁纸盒 Logo" width="180" />
 
