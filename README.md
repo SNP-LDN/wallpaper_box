@@ -1,6 +1,6 @@
 # 壁纸盒
 
-Language: [English](docs/README.en-US.md)
+Other Language: [English](docs/README.en-US.md)
 
 <img src="assets/logo.png" alt="壁纸盒 Logo" width="180" />
 
@@ -80,9 +80,9 @@ npm run dist
 
 安装版支持应用内检查、下载和重启安装更新。便携版不支持应用内更新；如果发布了新版便携版，用户需要重新下载新的 `portable.exe`。
 
-### 国内备用更新源
+### 备用更新源
 
-项目根目录中的 `latest.json` 可上传到 Gitee 仓库，用作国内备用更新通知源。程序会读取：
+项目根目录中的 `latest.json` 可上传到 Gitee 仓库，用作备用更新通知源。程序会读取：
 
 ```text
 https://gitee.com/SNP-LDN/wallpaper_box/raw/master/latest.json
