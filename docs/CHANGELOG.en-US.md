@@ -2,6 +2,13 @@
 
 Language: [English](CHANGELOG.en-US.md) | [中文](CHANGELOG.zh-CN.md)
 
+## v2.1.0 - 2026-08-04
+
+### Added
+
+- Wallpaper scans now read `project.json` from each wallpaper folder and use a valid `title` as the in-app display title.
+- If `project.json` is missing, invalid, or has no valid title, the original folder name is retained. User-defined display names still take precedence.
+
 ## v2.0.0 - 2026-07-15
 
 - Added Chinese / English UI switching.

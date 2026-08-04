@@ -557,6 +557,16 @@ async function getFolderSize(folderPath) {
   return total;
 }
 
+async function readProjectTitle(folderPath) {
+  try {
+    const content = await fs.readFile(path.join(folderPath, 'project.json'), 'utf8');
+    const project = JSON.parse(content.replace(/^\uFEFF/, ''));
+    return typeof project?.title === 'string' ? project.title.trim() || null : null;
+  } catch {
+    return null;
+  }
+}
+
 async function scanLibrary(rootPath) {
   const settings = await getSettings();
   const displayNames = settings.displayNamesByRoot?.[rootPath] || {};
@@ -575,11 +585,15 @@ async function scanLibrary(rootPath) {
     const preview = children.find((child) => child.isFile() && PREVIEW_NAMES.has(child.name.toLowerCase()));
     if (!preview) return null;
     const previewPath = path.join(folderPath, preview.name);
-    const stat = await fs.stat(folderPath);
+    const [stat, projectTitle, size] = await Promise.all([
+      fs.stat(folderPath),
+      readProjectTitle(folderPath),
+      getFolderSize(folderPath)
+    ]);
     const id = wallpaperKey(rootPath, folder.name);
     return {
       id,
-      name: displayNames[folder.name] || folder.name,
+      name: displayNames[folder.name] || projectTitle || folder.name,
       originalName: folder.name,
       rootPath,
       rootName: path.basename(rootPath) || rootPath,
@@ -591,7 +605,7 @@ async function scanLibrary(rootPath) {
       previewPath,
       previewType: path.extname(preview.name).toLowerCase(),
       modifiedAt: stat.mtimeMs,
-      size: await getFolderSize(folderPath)
+      size
     };
   }));
   return wallpapers.filter(Boolean);

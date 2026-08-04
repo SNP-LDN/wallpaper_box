@@ -1,6 +1,6 @@
 {
-  "version": "2.0.0",
-  "notes": "新增中文 / English 双语界面，可在设置中切换；新增“应用”收藏页和程序关联启动能力；优化 Steam 检测已选壁纸范围、标题替换稳定性，并兼容恢复旧版本收藏夹与喜欢数据。",
+  "version": "2.1.0",
+  "notes": "扫描壁纸时会读取文件夹内的 project.json，并优先使用其中有效的 title 作为显示标题；文件缺失、无效或没有有效标题时仍使用原文件夹名称，用户手动设置的显示名称保持最高优先级。",
   "github": "https://github.com/SNP-LDN/wallpaper_box/releases",
   "baidu": "https://pan.baidu.com/s/5_e1z8bEEHWcTm48az00-PA",
   "quark": "https://pan.quark.cn/s/1c8894a8bc1a"
