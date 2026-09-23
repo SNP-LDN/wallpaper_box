@@ -436,6 +436,25 @@ function createSteamProgressDialog() {
   elements.steamProgressMiniBar = mini.querySelector('#steam-progress-mini-bar');
 }
 
+function createSteamErrorDialog() {
+  const dialog = document.createElement('dialog');
+  dialog.id = 'steam-error-dialog';
+  dialog.innerHTML = `
+    <form method="dialog">
+      <h2>检测失败</h2>
+      <p>当前壁纸检测失败，已暂停后续检测。你可以查看错误日志，然后选择继续检测剩余壁纸或结束检测。</p>
+      <textarea id="steam-error-log" readonly spellcheck="false"></textarea>
+      <div class="dialog-actions">
+        <button class="button secondary" value="stop">结束检测</button>
+        <button class="button primary" value="continue">继续检测</button>
+      </div>
+    </form>
+  `;
+  document.body.append(dialog);
+  elements.steamErrorDialog = dialog;
+  elements.steamErrorLog = dialog.querySelector('#steam-error-log');
+}
+
 function createSupportDialog() {
   const dialog = document.createElement('dialog');
   dialog.id = 'support-dialog';
@@ -547,6 +566,32 @@ function updateSteamProgress(checked, total, currentName = '') {
     : `${checked} / ${total}`;
   localizeDom(elements.steamProgressDialog);
   localizeDom(elements.steamProgressMini);
+}
+
+function formatSteamErrorLog(result, wallpaper) {
+  const lines = [
+    `时间：${new Date().toLocaleString()}`,
+    `壁纸：${wallpaper?.name || result?.itemId || folderLabel(result?.folderPath) || '未知壁纸'}`,
+    `文件夹：${result?.folderPath || wallpaper?.folderPath || '未知'}`,
+    `Workshop ID：${result?.itemId || wallpaper?.originalName || '未知'}`,
+    `Steam 链接：${result?.url || '未知'}`,
+    `错误：${result?.message || '未知错误'}`
+  ];
+  return lines.join('\n');
+}
+
+function confirmContinueAfterSteamError(result, wallpaper) {
+  return new Promise((resolve) => {
+    const dialog = elements.steamErrorDialog;
+    elements.steamErrorLog.value = formatSteamErrorLog(result, wallpaper);
+    if (elements.steamProgressDialog.open) elements.steamProgressDialog.close();
+    elements.steamProgressMini.hidden = true;
+    dialog.addEventListener('close', () => {
+      resolve(dialog.returnValue === 'continue');
+    }, { once: true });
+    dialog.showModal();
+    elements.steamErrorLog.focus();
+  });
 }
 
 function showSteamProgressDialog() {
@@ -1018,11 +1063,12 @@ async function checkSteamStatuses() {
   });
   try {
     showMessage(`正在检测 Steam 状态：0 / ${targets.length}`);
-    const results = await api.checkSteamStatus({
+    const response = await api.checkSteamStatus({
       delayMs: delaySeconds * 1000,
       autoContentCheck: Boolean(customization.steamAutoContentCheck),
       items: targets.map((wallpaper) => ({ rootPath: wallpaper.rootPath, folderPath: wallpaper.folderPath }))
     });
+    const results = Array.isArray(response) ? response : response.results || [];
     results.forEach((result) => {
       if (result.folderPath) steamStatusByFolder.set(result.folderPath, result);
     });
@@ -1059,6 +1105,8 @@ async function runSteamCheck(targets, delaySeconds = 10, useOfficialTitles = fal
   const byFolder = new Map(targets.map((wallpaper) => [wallpaper.folderPath, wallpaper]));
   const previousLabel = elements.checkSteamStatus.textContent;
   const checkId = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  const allResults = [];
+  let completedBeforeBatch = 0;
   activeSteamCheckId = checkId;
   steamCheckInBackground = false;
   elements.checkSteamStatus.disabled = true;
@@ -1077,39 +1125,72 @@ async function runSteamCheck(targets, delaySeconds = 10, useOfficialTitles = fal
       saveSteamStatusCache().catch(() => {});
     }
     const currentName = progress.currentName || (progress.folderPath ? folderLabel(progress.folderPath) : '');
+    const checked = Math.min(completedBeforeBatch + progress.checked, targets.length);
     showMessage(currentName
-      ? `正在检测 Steam 状态：${progress.checked} / ${progress.total}，当前：${currentName}`
-      : `正在检测 Steam 状态：${progress.checked} / ${progress.total}`);
-    updateSteamProgress(progress.checked, progress.total, currentName);
+      ? `正在检测 Steam 状态：${checked} / ${targets.length}，当前：${currentName}`
+      : `正在检测 Steam 状态：${checked} / ${targets.length}`);
+    updateSteamProgress(checked, targets.length, currentName);
     renderWallpapers();
   });
   try {
     showMessage(`正在检测 Steam 状态：0 / ${targets.length}`);
-    const response = await api.checkSteamStatus({
-      checkId,
-      delayMs: crawlDelaySeconds * 1000,
-      autoContentCheck: Boolean(customization.steamAutoContentCheck),
-      items: targets.map((wallpaper) => ({ rootPath: wallpaper.rootPath, folderPath: wallpaper.folderPath, name: wallpaper.name }))
-    });
-    const results = Array.isArray(response) ? response : response.results || [];
-    const canceled = Boolean(response?.canceled);
-    results.forEach((result) => {
-      if (result.folderPath) rememberSteamStatus(byFolder.get(result.folderPath), result);
-    });
+    let remainingTargets = [...targets];
+    let canceled = false;
+    let stoppedAfterError = false;
+    while (remainingTargets.length) {
+      completedBeforeBatch = allResults.length;
+      if (!steamCheckInBackground && !elements.steamProgressDialog.open) {
+        elements.steamProgressDialog.showModal();
+      }
+      const response = await api.checkSteamStatus({
+        checkId,
+        delayMs: crawlDelaySeconds * 1000,
+        autoContentCheck: Boolean(customization.steamAutoContentCheck),
+        items: remainingTargets.map((wallpaper) => ({ rootPath: wallpaper.rootPath, folderPath: wallpaper.folderPath, name: wallpaper.name }))
+      });
+      const results = Array.isArray(response) ? response : response.results || [];
+      canceled = Boolean(response?.canceled);
+      results.forEach((result) => {
+        if (result.folderPath) rememberSteamStatus(byFolder.get(result.folderPath), result);
+      });
+      allResults.push(...results);
+      await saveSteamStatusCache();
+      renderWallpapers();
+      if (canceled) break;
+      if (response?.stoppedForError) {
+        if (!results.length) {
+          stoppedAfterError = true;
+          break;
+        }
+        const failedResult = results.find((result) => result.status === 'error');
+        const failedWallpaper = failedResult ? byFolder.get(failedResult.folderPath) : null;
+        const shouldContinue = await confirmContinueAfterSteamError(failedResult, failedWallpaper);
+        if (!shouldContinue) {
+          stoppedAfterError = true;
+          break;
+        }
+        remainingTargets = remainingTargets.slice(results.length);
+        updateSteamProgress(allResults.length, targets.length);
+        continue;
+      }
+      break;
+    }
+    completedBeforeBatch = allResults.length;
     await saveSteamStatusCache();
-    const titleUpdates = useOfficialTitles ? await applyOfficialTitles(results, byFolder) : { renamed: 0, failed: 0 };
+    const titleUpdates = useOfficialTitles ? await applyOfficialTitles(allResults, byFolder) : { renamed: 0, failed: 0 };
     const { renamed, failed: renameFailed } = titleUpdates;
     if (renamed) {
       await refresh();
     }
     renderWallpapers();
-    const unavailable = results.filter((result) => result.status === 'unavailable').length;
-    const available = results.filter((result) => result.status === 'available').length;
-    const loginRequired = results.filter((result) => result.status === 'login-required').length;
-    const contentCheck = results.filter((result) => result.status === 'content-check').length;
-    const rateLimited = results.filter((result) => result.status === 'rate-limited').length;
-    const failed = results.filter((result) => result.status === 'error').length;
-    const summary = `${canceled ? 'Steam 检测已取消' : 'Steam 检测完成'}：可访问 ${available} 个，疑似下架 ${unavailable} 个，需要登录 ${loginRequired} 个，需要内容确认 ${contentCheck} 个，请求过快 ${rateLimited} 个，失败 ${failed} 个，已更新标题 ${renamed} 个${renameFailed ? `，标题更新失败 ${renameFailed} 个` : ''}`;
+    const unavailable = allResults.filter((result) => result.status === 'unavailable').length;
+    const available = allResults.filter((result) => result.status === 'available').length;
+    const loginRequired = allResults.filter((result) => result.status === 'login-required').length;
+    const contentCheck = allResults.filter((result) => result.status === 'content-check').length;
+    const rateLimited = allResults.filter((result) => result.status === 'rate-limited').length;
+    const failed = allResults.filter((result) => result.status === 'error').length;
+    const prefix = canceled ? 'Steam 检测已取消' : stoppedAfterError ? 'Steam 检测已停止' : 'Steam 检测完成';
+    const summary = `${prefix}：已检测 ${allResults.length} / ${targets.length} 个，可访问 ${available} 个，疑似下架 ${unavailable} 个，需要登录 ${loginRequired} 个，需要内容确认 ${contentCheck} 个，请求过快 ${rateLimited} 个，失败 ${failed} 个，已更新标题 ${renamed} 个${renameFailed ? `，标题更新失败 ${renameFailed} 个` : ''}`;
     showMessage(summary);
     alert(summary);
   } catch (error) {
@@ -1267,6 +1348,7 @@ elements.form.addEventListener('submit', async (event) => {
 createBulkBar();
 createSteamCheckDialog();
 createSteamProgressDialog();
+createSteamErrorDialog();
 createSupportDialog();
 elements.steamProgressCancel.onclick = cancelSteamCheck;
 elements.steamProgressBackground.onclick = sendSteamCheckToBackground;

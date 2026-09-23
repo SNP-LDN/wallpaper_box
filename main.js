@@ -282,6 +282,23 @@ async function sleepSteamCheck(ms, checkId) {
   return true;
 }
 
+function createCancelableSteamController(checkId, timeoutMs = 15000) {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), timeoutMs);
+  const cancelPoll = setInterval(() => {
+    if (checkId && canceledSteamChecks.has(checkId)) {
+      controller.abort();
+    }
+  }, 250);
+  return {
+    signal: controller.signal,
+    cleanup() {
+      clearTimeout(timeout);
+      clearInterval(cancelPoll);
+    }
+  };
+}
+
 function getWorkshopIdFromFolder(folderPath) {
   const folderName = path.basename(folderPath || '');
   return /^\d+$/.test(folderName) ? folderName : null;
@@ -423,13 +440,12 @@ async function readSteamPageAfterContentCheck(url, checkId) {
 }
 
 async function checkSteamWorkshopItem(itemId, { autoContentCheck = false, checkId = null } = {}) {
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 15000);
+  const request = createCancelableSteamController(checkId, 15000);
   const url = `${STEAM_WORKSHOP_URL}${itemId}`;
   const fetchUrl = `${url}&l=english`;
   try {
     const response = await fetch(fetchUrl, {
-      signal: controller.signal,
+      signal: request.signal,
       headers: {
         'Accept-Language': 'en-US,en;q=0.9',
         'User-Agent': `WallpaperBox/${app.getVersion()} (+local availability check)`
@@ -478,9 +494,12 @@ async function checkSteamWorkshopItem(itemId, { autoContentCheck = false, checkI
     return { ...base, status: 'unknown', message: 'Steam 返回了页面，但软件没有识别到作品标题或已知错误提示；可能是登录、验证、地区限制或临时页面。' };
   } catch (error) {
     const aborted = error?.name === 'AbortError';
+    if (aborted && checkId && canceledSteamChecks.has(checkId)) {
+      return { itemId, url, status: 'skipped', message: '检测已取消。' };
+    }
     return { itemId, url, status: 'error', message: aborted ? 'Request timed out.' : error.message };
   } finally {
-    clearTimeout(timeout);
+    request.cleanup();
   }
 }
 
@@ -626,6 +645,10 @@ async function scanLibraries(rootPaths) {
 function isInsideRoot(rootPath, targetPath) {
   const relative = path.relative(rootPath, targetPath);
   return relative && !relative.startsWith('..') && !path.isAbsolute(relative);
+}
+
+function isDirectChildOfRoot(rootPath, targetPath) {
+  return isInsideRoot(rootPath, targetPath) && canonicalPath(path.dirname(targetPath)) === canonicalPath(rootPath);
 }
 
 async function pathExists(targetPath) {
@@ -897,6 +920,7 @@ app.whenReady().then(() => {
     const crawlDelay = Math.max(STEAM_CHECK_MIN_DELAY_MS, Math.min(Number(delayMs) || STEAM_CHECK_DELAY_MS, STEAM_CHECK_MAX_DELAY_MS));
     const results = [];
     let canceled = false;
+    let stoppedForError = false;
     if (checkId) canceledSteamChecks.delete(checkId);
     for (let index = 0; index < targets.length; index += 1) {
       if (checkId && canceledSteamChecks.has(checkId)) {
@@ -914,7 +938,7 @@ app.whenReady().then(() => {
         currentName: name || path.basename(folderPath || '')
       });
       let result;
-      if (!rootPath || !folderPath || !isInsideRoot(rootPath, folderPath) || path.dirname(folderPath) !== rootPath) {
+      if (!rootPath || !folderPath || !isDirectChildOfRoot(rootPath, folderPath)) {
         result = { folderPath, status: 'error', message: '本地路径不属于已添加的壁纸目录。' };
       } else {
         const itemId = getWorkshopIdFromFolder(folderPath);
@@ -934,6 +958,14 @@ app.whenReady().then(() => {
         currentName: name || path.basename(folderPath || ''),
         result
       });
+      if (checkId && canceledSteamChecks.has(checkId)) {
+        canceled = true;
+        break;
+      }
+      if (result.status === 'error') {
+        stoppedForError = true;
+        break;
+      }
       if (index < targets.length - 1) {
         const completedSleep = await sleepSteamCheck(crawlDelay, checkId);
         if (!completedSleep) {
@@ -957,7 +989,7 @@ app.whenReady().then(() => {
     settings.steamStatusByWallpaper = statusCache;
     await saveSettings(settings);
     if (checkId) canceledSteamChecks.delete(checkId);
-    return { results, canceled };
+    return { results, canceled, stoppedForError };
   });
 
   ipcMain.handle('library:rename', async (_event, { rootPath, folderPath, newName }) => {
